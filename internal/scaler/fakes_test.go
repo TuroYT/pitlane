@@ -25,6 +25,7 @@ type fakePool struct {
 	acquired  []pool.Lease
 	prepared  []pool.Lease
 	released  []pool.Lease
+	abandoned []pool.Lease
 	removed   []string
 	stopped   []string
 	started   []pool.RunnerSpec
@@ -34,6 +35,7 @@ type fakePool struct {
 	namesErr  error
 	stopErr   error
 	prepErr   error
+	onPrepare func()
 	startErr  error
 	logs      string
 	logsErr   error // Logs fails after writing logs
@@ -122,6 +124,11 @@ func (f *fakePool) Prepare(_ context.Context, l pool.Lease) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.prepared = append(f.prepared, l)
+	if f.onPrepare != nil {
+		f.mu.Unlock()
+		f.onPrepare()
+		f.mu.Lock()
+	}
 	return f.prepErr
 }
 
@@ -129,6 +136,14 @@ func (f *fakePool) Release(_ context.Context, l pool.Lease) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.released = append(f.released, l)
+	delete(f.reserved, l.Slot)
+	f.free++
+}
+
+func (f *fakePool) Abandon(_ context.Context, l pool.Lease) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.abandoned = append(f.abandoned, l)
 	delete(f.reserved, l.Slot)
 	f.free++
 }
@@ -209,7 +224,7 @@ func (f *fakePool) snapshot() fakePool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return fakePool{free: f.free, acquired: append([]pool.Lease(nil), f.acquired...), prepared: append([]pool.Lease(nil), f.prepared...),
-		released: append([]pool.Lease(nil), f.released...), removed: append([]string(nil), f.removed...),
+		released: append([]pool.Lease(nil), f.released...), abandoned: append([]pool.Lease(nil), f.abandoned...), removed: append([]string(nil), f.removed...),
 		stopped: append([]string(nil), f.stopped...), started: append([]pool.RunnerSpec(nil), f.started...)}
 }
 

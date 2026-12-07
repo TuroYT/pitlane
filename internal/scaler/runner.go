@@ -34,14 +34,24 @@ type runner struct {
 }
 
 // launch prepares an admitted slot and starts a runner in it, releasing the
-// slot on failure.
+// slot on failure. A runner nobody needs any more (its job was canceled
+// while the slot was being prepared) is dropped before the slot is touched
+// and again before the runner registers on GitHub.
 func (t *target) launch(lease pool.Lease) {
+	counted := true // the lease is still counted in t.starting
 	defer func() {
-		t.mu.Lock()
-		t.starting--
-		t.mu.Unlock()
+		if counted {
+			t.mu.Lock()
+			t.starting--
+			t.mu.Unlock()
+		}
 		t.m.changed()
 	}()
+	if t.dropSurplus() {
+		counted = false
+		t.m.pool.Abandon(context.Background(), lease)
+		return
+	}
 	if err := t.m.pool.Prepare(t.ctx, lease); err != nil {
 		t.log.Error("prepare slot", "slot", lease.Slot, "error", err)
 		if !errors.Is(err, pool.ErrSlotRebuilding) {
@@ -54,11 +64,45 @@ func (t *target) launch(lease pool.Lease) {
 		t.m.pool.Release(context.Background(), lease)
 		return
 	}
-	if err := t.startRunner(lease); err != nil {
+	if t.dropSurplus() {
+		counted = false
+		t.m.pool.Abandon(context.Background(), lease)
+		return
+	}
+	registered, err := t.startRunner(lease, true)
+	if registered {
+		counted = false
+	}
+	if err != nil {
 		t.log.Error("start runner", "error", err)
 		t.m.pool.Release(context.Background(), lease)
 		t.setStatus("error", err.Error())
 	}
+}
+
+// dropSurplus reports whether a runner being launched is no longer needed
+// (more runners than the demand asks for), and if so stops counting it as
+// starting. Checking and uncounting are one step, so launches that find the
+// same surplus do not all give up.
+func (t *target) dropSurplus() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.ctx.Err() != nil {
+		return false // stop() handles the runners
+	}
+	want := min(t.t.MaxRunners, t.t.MinRunners+effectiveDesired(t.desired, pruneLostJobs(t.lost, time.Now())))
+	have := t.starting
+	for _, r := range t.runners {
+		if !r.exited && !staleForStrict(r, t.t.Strict) {
+			have++
+		}
+	}
+	if have <= want {
+		return false
+	}
+	t.starting--
+	t.log.Info("runner no longer needed, slot given back unused", "want", want, "have", have)
+	return true
 }
 
 // randomSuffix makes runner names unique.
@@ -69,8 +113,10 @@ func randomSuffix() string {
 }
 
 // startRunner registers a runner on GitHub and starts its container in the
-// prepared slot.
-func (t *target) startRunner(lease pool.Lease) error {
+// prepared slot. With launched set, the lease stops counting as starting
+// at the moment the runner is recorded (registered), so no one counts it
+// twice.
+func (t *target) startRunner(lease pool.Lease, launched bool) (registered bool, err error) {
 	cfg := t.cfg()
 	t.mu.Lock()
 	client, ssID := t.client, t.scaleSetID
@@ -79,7 +125,7 @@ func (t *target) startRunner(lease pool.Lease) error {
 	lease.Runner = name
 	jit, err := client.generateJIT(t.ctx, name, ssID)
 	if err != nil {
-		return fmt.Errorf("generate JIT config: %w", err)
+		return false, fmt.Errorf("generate JIT config: %w", err)
 	}
 	if jit.runnerID != 0 {
 		// Recorded before the container exists: if Pitlane dies now, the
@@ -94,16 +140,19 @@ func (t *target) startRunner(lease pool.Lease) error {
 		if jit.runnerID != 0 {
 			t.m.forgetRunner(jit.runnerID, client.removeRunner(context.Background(), jit.runnerID))
 		}
-		return err
+		return false, err
 	}
 	r := &runner{name: name, containerID: id, lease: lease, runnerID: jit.runnerID, startedAt: time.Now(),
 		meter: t.m.pool.MeasureJob(t.ctx, id, lease.Slot), predicted: lease.Predicted}
 	t.mu.Lock()
 	t.runners[name] = r
+	if launched {
+		t.starting--
+	}
 	t.mu.Unlock()
 	t.log.Info("runner started", "runner", name, "slot", lease.Slot)
 	go t.watch(r)
-	return nil
+	return true, nil
 }
 
 // watch waits for a runner's container to exit, then finishes the runner.

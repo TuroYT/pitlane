@@ -204,7 +204,7 @@ func TestLaunchKeepsSlotBeingRebuilt(t *testing.T) {
 	h := newHarness(t, store.Target{Kind: "org", Owner: "acme", Enabled: true, MaxRunners: 4}, 4)
 	h.p.prepErr = fmt.Errorf("wipe: %w", pool.ErrSlotRebuilding)
 	h.t.mu.Lock()
-	h.t.starting = 1
+	h.t.starting, h.t.desired = 1, 1
 	h.t.mu.Unlock()
 	h.t.launch(pool.Lease{Slot: 3, Owner: "acme"})
 	if got := h.p.snapshot(); len(got.released) != 0 || len(got.started) != 0 {
@@ -223,7 +223,7 @@ func TestLaunchDropsSlotPreparedBeforeStrict(t *testing.T) {
 	next.Strict = true
 	h.t.update(next)
 	h.t.mu.Lock()
-	h.t.starting = 1
+	h.t.starting, h.t.desired = 1, 1
 	h.t.mu.Unlock()
 	lease := pool.Lease{Slot: 2, Owner: "acme"}
 	h.t.launch(lease)
@@ -240,7 +240,7 @@ func TestStartRunnerWithoutRegistrationRecord(t *testing.T) {
 	rec := &recordingLog{}
 	h.t.log = slog.New(rec)
 	_ = h.st.Close()
-	if err := h.t.startRunner(pool.Lease{Slot: 0, Owner: "acme"}); err != nil {
+	if _, err := h.t.startRunner(pool.Lease{Slot: 0, Owner: "acme"}, false); err != nil {
 		t.Fatal(err)
 	}
 	if h.runnerCount() != 1 || !rec.has("record runner registration") {

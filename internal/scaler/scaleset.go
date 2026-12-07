@@ -35,6 +35,9 @@ type Pool interface {
 	SetStrictDemand(on bool)
 	Prepare(ctx context.Context, l pool.Lease) error
 	Release(ctx context.Context, l pool.Lease)
+	// Abandon gives back a lease whose runner never started, without
+	// cleaning the slot.
+	Abandon(ctx context.Context, l pool.Lease)
 	StartRunner(ctx context.Context, spec pool.RunnerSpec) (string, error)
 	Wait(ctx context.Context, id string) int64
 	Logs(ctx context.Context, id string, follow bool, w io.Writer) error
