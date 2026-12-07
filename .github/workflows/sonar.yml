@@ -1,0 +1,40 @@
+# Static analysis and Go coverage on SonarQube (https://sonar.sheephost.fr).
+# Needs the secrets SONAR_TOKEN and SONAR_HOST_URL. GitHub gives no secret to a
+# pull request from a fork, so those are not analysed. The analysis is
+# informative: it is not part of "all green" in ci.yml.
+name: Sonar
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: sonar-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+# Same runner choice as ci.yml: the repository variable PITLANE_RUNNER, else
+# GitHub-hosted.
+jobs:
+  scan:
+    name: SonarQube
+    if: github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork
+    runs-on: ${{ vars.PITLANE_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # blame data and the new code period need the history
+      - uses: ./.github/actions/setup
+        with:
+          go: true
+          go-cache: test
+      - name: go test -race (writes coverage.out)
+        run: make test-race
+      - uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
