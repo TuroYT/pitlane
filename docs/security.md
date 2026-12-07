@@ -51,6 +51,10 @@ daemon before and after the job.
   Docker daemon and can take over the host, then every other job, cache and
   secret on it. **Strict mode is not a sandbox.**
 
+An admin can turn strict mode off on a public repository, after a warning. Do
+this only if you trust everyone who can open a pull request on it: a job of a
+fork then runs with a warm, shared slot and can read what other jobs left there.
+
 ## Public repositories and pull requests from forks
 
 Anyone can open a pull request on a public repository. If its workflows run on

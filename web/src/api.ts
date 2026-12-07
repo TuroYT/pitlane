@@ -45,6 +45,8 @@ export interface Target {
   strictRequired?: string
   /** When Pitlane switched the target to strict on its own (Unix time). */
   strictForcedAt?: number
+  /** An admin turned strict off on a target that must run strict. */
+  strictOverride?: boolean
 }
 
 export interface RunnerState {

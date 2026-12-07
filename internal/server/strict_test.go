@@ -78,7 +78,7 @@ func TestCreateTargetStrictPolicy(t *testing.T) {
 	}
 	s2 := newStrictServer(t, fakeGitHub{"acme/public": store.StrictPublicRepo})
 	code, _, body := call(t, s2.handleCreateTarget, "POST", "/api/targets", "", `{"kind":"repo","owner":"acme","repo":"public","strict":false}`)
-	if code != http.StatusBadRequest || !strings.Contains(body, "strict mode cannot be turned off") {
+	if code != http.StatusBadRequest || !strings.Contains(body, "acknowledgeRisk") {
 		t.Fatalf("public repository created non-strict: %d %s", code, body)
 	}
 }
@@ -193,4 +193,72 @@ func TestDuplicateRepoAndOrgTargets(t *testing.T) {
 	if code, _, body := call(t, s.handleUpdateTarget, "PATCH", "/api/targets/1", "1", `{"maxRunners":3}`); code != 200 {
 		t.Fatalf("%d %s", code, body)
 	}
+}
+
+func TestCreateTargetPublicNonStrictNeedsAcknowledgement(t *testing.T) {
+	s := newStrictServer(t, fakeGitHub{"acme/public": store.StrictPublicRepo})
+	code, tg, body := call(t, s.handleCreateTarget, "POST", "/api/targets", "", `{"kind":"repo","owner":"acme","repo":"public","strict":false,"acknowledgeRisk":true}`)
+	if code != 200 || tg.Strict || !tg.StrictOverride || tg.StrictRequired != store.StrictPublicRepo {
+		t.Fatalf("acknowledged non-strict public target: %d %+v %s", code, tg, body)
+	}
+	if tg.MinRunners != store.DefaultWarmRunners(false) {
+		t.Errorf("warm runners follow the non-strict default, got %d", tg.MinRunners)
+	}
+	if stored, _ := s.store.Target(tg.ID); stored.Strict || !stored.StrictOverride {
+		t.Fatalf("stored %+v", stored)
+	}
+	// Acknowledging without asking for non-strict changes nothing.
+	if code, tg, _ := call(t, s.handleCreateTarget, "POST", "/api/targets", "", `{"kind":"repo","owner":"acme","repo":"public2","acknowledgeRisk":true}`); code != 200 {
+		t.Fatalf("code %d", code)
+	} else if tg.StrictOverride {
+		t.Fatal("override set without asking for non-strict")
+	}
+}
+
+func TestUpdateTargetStrictOverride(t *testing.T) {
+	gh := fakeGitHub{"acme/api": store.StrictPublicRepo}
+	s := newStrictServer(t, gh)
+	_, tg, _ := call(t, s.handleCreateTarget, "POST", "/api/targets", "", `{"kind":"repo","owner":"acme","repo":"api"}`)
+	// Without the acknowledgement: refused, and the message says how.
+	if code, _, body := call(t, s.handleUpdateTarget, "PATCH", "/api/targets/1", "1", `{"strict":false}`); code != http.StatusBadRequest || !strings.Contains(body, "acknowledgeRisk") {
+		t.Fatalf("%d %s", code, body)
+	}
+	code, got, body := call(t, s.handleUpdateTarget, "PATCH", "/api/targets/1", "1", `{"strict":false,"acknowledgeRisk":true}`)
+	if code != 200 || got.Strict || !got.StrictOverride {
+		t.Fatalf("acknowledged: %d %+v %s", code, got, body)
+	}
+	// GitHub unreachable still keeps strict on when it is on: checked above in
+	// TestUpdateTargetCannotTurnStrictOff. Here other edits keep the override.
+	if code, got, _ := call(t, s.handleUpdateTarget, "PATCH", "/api/targets/1", "1", `{"maxRunners":2}`); code != 200 || got.Strict || !got.StrictOverride {
+		t.Fatalf("unrelated edit lost the override: %d %+v", code, got)
+	}
+	// The hourly check and a listing leave it non-strict.
+	s.mgr.ApplyStrictRequirement(got, store.StrictPublicRepo)
+	s.enforcePublicRepos(map[string]bool{"acme/api": false})
+	if stored, _ := s.store.Target(tg.ID); stored.Strict || !stored.StrictOverride {
+		t.Fatalf("enforcement overrode the admin: %+v", stored)
+	}
+	// Turning strict back on clears it, and it cannot be turned off again
+	// without the acknowledgement.
+	if code, got, _ := call(t, s.handleUpdateTarget, "PATCH", "/api/targets/1", "1", `{"strict":true}`); code != 200 || !got.Strict || got.StrictOverride {
+		t.Fatalf("strict back on: %d %+v", code, got)
+	}
+	if code, _, _ := call(t, s.handleUpdateTarget, "PATCH", "/api/targets/1", "1", `{"strict":false}`); code != http.StatusBadRequest {
+		t.Fatalf("code %d", code)
+	}
+	// The override goes when the requirement does (repository made private).
+	call(t, s.handleUpdateTarget, "PATCH", "/api/targets/1", "1", `{"strict":false,"acknowledgeRisk":true}`)
+	s.mgr.ApplyStrictRequirement(mustTarget(t, s, tg.ID), "")
+	if stored, _ := s.store.Target(tg.ID); stored.StrictOverride || stored.StrictRequired != "" {
+		t.Fatalf("override kept after the requirement went: %+v", stored)
+	}
+}
+
+func mustTarget(t *testing.T, s *Server, id int64) store.Target {
+	t.Helper()
+	tg, err := s.store.Target(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tg
 }

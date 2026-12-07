@@ -7,7 +7,7 @@ Docker daemon, so a job that wants to can become root on the Pitlane host, then
 read the GitHub App key, other jobs' caches and whatever the host can reach on
 your network.
 
-Pitlane runs public repositories in **strict mode**, always: each job gets
+Pitlane runs public repositories in **strict mode** by default (an admin can turn it off after a warning): each job gets
 throwaway caches and a wiped Docker daemon before and after it, and by default
 no idle runner waits for a pull request. That keeps honest jobs apart. It does not stop
 a malicious one, because strict mode is not a sandbox.
