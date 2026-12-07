@@ -1,7 +1,9 @@
 # Static analysis and Go coverage on SonarQube (https://sonar.sheephost.fr).
 # Needs the secrets SONAR_TOKEN and SONAR_HOST_URL. GitHub gives no secret to a
-# pull request from a fork, so those are not analysed. The analysis is
-# informative: it is not part of "all green" in ci.yml.
+# pull request from a fork, so those are not analysed. A pull request is
+# analysed against its target branch and the job waits for the quality gate:
+# it fails when the gate fails, so "Sonar / SonarQube" can be a required check.
+# It is separate from "all green" in ci.yml.
 name: Sonar
 on:
   push:
