@@ -156,21 +156,40 @@ no trailing period. Say why in the body when the diff does not make it obvious.
 
 ## Releases
 
-Releases are cut by the maintainer. Only repository admins can push `v*` tags
-(a tag ruleset enforces it).
+Releases are cut by the maintainer, with
+[release-please](https://github.com/googleapis/release-please). Only repository
+admins can push `v*` tags (a tag ruleset enforces it).
 
-1. A tag `vX.Y.Z` (or `vX.Y.Z-rc.N` for a pre-release) is pushed from `main`.
-2. [`release.yml`](.github/workflows/release.yml) runs on GitHub-hosted runners,
-   never on Pitlane itself. It builds the `amd64` and `arm64` binaries,
-   `checksums.txt` and the installers, attests their build provenance, builds
-   and pushes `ghcr.io/turoyt/pitlane` and `ghcr.io/turoyt/pitlane-runner`
-   (with SBOM and attestations), then creates the GitHub release with generated
-   notes. Final releases also move the `vX.Y` and `latest` image tags.
-3. Users can check a download with `gh attestation verify`. The in-app updater
+1. On every push to `main`,
+   [`release-please.yml`](.github/workflows/release-please.yml) opens or
+   updates a "chore(main): release X.Y.Z" pull request. It bumps the version
+   from the Conventional Commit messages since the last release (`fix:` is a
+   patch, `feat:` a minor, `feat!:` or a `BREAKING CHANGE:` footer a major)
+   and writes `CHANGELOG.md`.
+2. The maintainer merges that pull request when a release is wanted. The
+   workflow then pushes the tag `vX.Y.Z` and creates the GitHub release with
+   the changelog as notes.
+3. The tag starts [`release.yml`](.github/workflows/release.yml), which runs on
+   GitHub-hosted runners, never on Pitlane itself. It builds the `amd64` and
+   `arm64` binaries, `checksums.txt` and the installers, attests their build
+   provenance, builds and pushes `ghcr.io/turoyt/pitlane` and
+   `ghcr.io/turoyt/pitlane-runner` (with SBOM and attestations), then adds the
+   files to the release. Final releases also move the `vX.Y` and `latest`
+   image tags. The release exists a few minutes before its files do.
+4. Users can check a download with `gh attestation verify`. The in-app updater
    refuses a binary whose provenance it cannot verify.
 
-Release notes come from merged pull request titles, so give your pull request a
-title that reads well in a changelog.
+The workflow needs a repository secret `RELEASE_PLEASE_TOKEN`: a fine-grained
+personal access token of an admin (or a GitHub App token) with read and write
+access to contents, pull requests and issues. The default `GITHUB_TOKEN` cannot
+be used: the tag ruleset refuses its tags, and tags it pushes do not start
+`release.yml`.
+
+A pre-release (`vX.Y.Z-rc.N`) is still cut by hand: push the tag, and
+`release.yml` creates the release with generated notes.
+
+Because the changelog comes from commit messages, give your commits and your
+pull request a title that reads well in a changelog.
 
 ## Code of conduct
 

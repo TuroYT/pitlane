@@ -159,7 +159,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          pre=""
-          case "$TAG" in *-*) pre="--prerelease" ;; esac
-          gh release create "$TAG" dist/pitlane_linux_* dist/install.sh dist/pitlane-lxc.sh dist/checksums.txt \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "$TAG" $pre
+          assets="dist/pitlane_linux_* dist/install.sh dist/pitlane-lxc.sh dist/checksums.txt"
+          # release-please creates the release (with the changelog as notes)
+          # when it tags: only add the files. A tag pushed by hand has no
+          # release yet: create it with generated notes.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" $assets --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            pre=""
+            case "$TAG" in *-*) pre="--prerelease" ;; esac
+            gh release create "$TAG" $assets \
+              --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "$TAG" $pre
+          fi

@@ -1,0 +1,37 @@
+name: release-please
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Like release.yml, this runs on a GitHub-hosted runner, never on the shared
+# self-hosted pool: it holds a token that can create release tags.
+permissions: {}
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    if: github.repository == 'TuroYT/pitlane' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      # The "Release tags" ruleset only lets repository admins create v* tags,
+      # and a tag pushed with the default GITHUB_TOKEN would not start
+      # release.yml anyway. A personal token (or a GitHub App token) of an
+      # admin fixes both, and also starts CI on the release pull request.
+      - name: Check the release token
+        env:
+          TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+        run: |
+          [ -n "$TOKEN" ] || { echo "::error::secret RELEASE_PLEASE_TOKEN is missing (see CONTRIBUTING.md, Releases)"; exit 1; }
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
