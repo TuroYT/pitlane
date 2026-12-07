@@ -32,7 +32,7 @@ Who can sign in is set in **Users** (see [Users and roles](#users-and-roles)).
 | Warm runners | 1 for new targets, 0 for new strict targets | Runners kept registered and idle, so jobs start in about a second. Each one holds a slot. Set `0` to free the slot when no job runs. A strict (public) target gets none, so no idle runner sits registered waiting for a pull request from a fork; you can still set one. Targets created before this default keep their value. |
 | Max parallel | number of slots | Upper bound for this target. |
 | Job limit (min) | 360 | A runner whose job runs longer is stopped (SIGTERM, so the job is reported as failed on GitHub at once, then SIGKILL after 30 s); its slot is cleaned and released as after any job. `0` = no limit. |
-| Strict | on for public repositories (enforced, see below) | Fresh throwaway caches and a fully wiped slot daemon before and after every job. Slower (no warm cache). It keeps caches and slot state from leaking between jobs, but it is **not a sandbox**: a malicious job (e.g. a pull request from a fork) can still take over the host. See [Security](security.md#strict-mode). |
+| Strict | on for public repositories (enforced unless an admin accepts the risk, see below) | Fresh throwaway caches and a fully wiped slot daemon before and after every job. Slower (no warm cache). It keeps caches and slot state from leaking between jobs, but it is **not a sandbox**: a malicious job (e.g. a pull request from a fork) can still take over the host. See [Security](security.md#strict-mode). |
 
 ### Strict mode enforcement
 
@@ -40,8 +40,14 @@ Pitlane asks GitHub for a repository's visibility (with the App installation tok
 or the personal access token) when the target is created, every hour, at start and
 whenever the repository list is shown:
 
-- A **public repository** always runs strict. Creating it with `strict: false`, or
-  turning strict off, is refused (HTTP 400). A repository that becomes public is
+- A **public repository** runs strict by default. Creating it with `strict: false`, or
+  turning strict off, is refused (HTTP 400) unless an admin accepts the risk: the
+  API wants `"acknowledgeRisk": true` next to `strict: false`, and the UI asks for a
+  confirmation that warns that a pull request from a fork can then take over the
+  host. Pitlane then leaves strict off (the hourly check does not turn it back on),
+  keeps showing a warning on the target, logs a warning at every check and records
+  the change in the audit log. Turning strict back on, or the repository becoming
+  private, clears that choice. A repository that becomes public is
   switched to strict on its own: Pitlane logs a warning, the UI shows why, and its
   idle warm runners (started without strict isolation) are replaced.
 - When GitHub cannot be asked, a **new** target is created strict (fail closed) and an

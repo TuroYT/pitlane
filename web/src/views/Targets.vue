@@ -56,7 +56,26 @@ async function addManual() {
   manual.value.name = ''
 }
 
-async function update(t: TargetState, patch: Partial<TargetState>) {
+// Turning strict off on a target that must run strict is allowed after a
+// warning: a job of a pull request from a fork can take over the host.
+async function setStrict(t: TargetState, input: HTMLInputElement) {
+  if (input.checked) return update(t, { strict: true })
+  if (t.strictRequired) {
+    const ok = confirm(
+      `${targetName(t)} must run in strict mode (${t.strictRequired}).\n\n` +
+        'Without strict mode, anyone who can open a pull request on it can run code on your Pitlane host and read the caches, secrets and images of your other jobs.\n\n' +
+        'Turn strict mode off anyway?',
+    )
+    if (!ok) {
+      input.checked = true
+      return
+    }
+    return update(t, { strict: false, acknowledgeRisk: true })
+  }
+  return update(t, { strict: false })
+}
+
+async function update(t: TargetState, patch: Partial<TargetState> & { acknowledgeRisk?: boolean }) {
   error.value = ''
   try {
     await post(`/api/targets/${t.id}`, patch, 'PATCH')
@@ -185,13 +204,16 @@ async function copy(text: string) {
               </td>
               <td>
                 <label class="switch" :title="t.strictRequired ? `Required: ${t.strictRequired}` : ''">
-                  <input type="checkbox" :checked="t.strict" :disabled="!isAdmin || (!!t.strictRequired && t.strict)"
+                  <input type="checkbox" :checked="t.strict" :disabled="!isAdmin"
                     :aria-label="`Strict isolation for ${targetName(t)}`"
-                    @change="update(t, { strict: ($event.target as HTMLInputElement).checked })" />
+                    @change="setStrict(t, $event.target as HTMLInputElement)" />
                   <span />
                 </label>
                 <div v-if="t.strictRequired" class="small muted nowrap">Required: {{ t.strictRequired }}</div>
-                <div v-if="t.strictRequired && t.strictForcedAt" class="small warn-text nowrap" :title="`Pitlane switched this target to strict mode on ${forcedDate(t)}`">
+                <div v-if="t.strictOverride && !t.strict" class="small warn-text" role="alert">
+                  Strict is off on a target that must run strict: its jobs can take over the host.
+                </div>
+                <div v-if="t.strictRequired && t.strict && t.strictForcedAt" class="small warn-text nowrap" :title="`Pitlane switched this target to strict mode on ${forcedDate(t)}`">
                   Turned on {{ forcedDay(t) }}
                 </div>
               </td>

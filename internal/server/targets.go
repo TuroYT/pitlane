@@ -162,6 +162,8 @@ func validName(s string) bool {
 type targetOptions struct {
 	Strict     *bool // nil: decided by the server
 	MinRunners *int  // nil: depends on strict mode
+	// AcknowledgeRisk lets strict stay off on a target that must run strict.
+	AcknowledgeRisk bool
 }
 
 // newTarget decodes a target creation request. Fields left out get their
@@ -172,17 +174,18 @@ func newTarget(body io.Reader, slots int) (store.Target, targetOptions, error) {
 		store.Target
 		Strict     *bool `json:"strict"`
 		MinRunners *int  `json:"minRunners"`
+		Ack        bool  `json:"acknowledgeRisk"`
 	}
 	req.MaxJobMinutes = store.DefaultMaxJobMinutes
 	if err := json.NewDecoder(body).Decode(&req); err != nil {
 		return req.Target, targetOptions{}, errors.New("invalid JSON body")
 	}
-	t, opts := req.Target, targetOptions{Strict: req.Strict, MinRunners: req.MinRunners}
+	t, opts := req.Target, targetOptions{Strict: req.Strict, MinRunners: req.MinRunners, AcknowledgeRisk: req.Ack}
 	t.MinRunners = store.DefaultMinRunners
 	if req.MinRunners != nil {
 		t.MinRunners = *req.MinRunners
 	}
-	t.Strict, t.StrictRequired, t.StrictForcedAt = false, "", 0 // set by applyStrictPolicy
+	t.Strict, t.StrictRequired, t.StrictForcedAt, t.StrictOverride = false, "", 0, false // set by applyStrictPolicy
 	if (t.Kind != "repo" && t.Kind != "org") || !validName(t.Owner) || (t.Kind == "repo" && !validName(t.Repo)) {
 		return t, opts, errors.New("invalid target")
 	}
@@ -253,7 +256,9 @@ type strictRequiredError struct {
 }
 
 func (e strictRequiredError) Error() string {
-	return fmt.Sprintf("%s must run in strict mode (%s): anyone can run a job on its runners, so strict mode cannot be turned off", e.target, e.reason)
+	return fmt.Sprintf("%s must run in strict mode (%s): anyone can run a job on its runners. "+
+		"Turning strict mode off lets a malicious job (e.g. a pull request from a fork) take over the host: "+
+		"send acknowledgeRisk to do it anyway", e.target, e.reason)
 }
 
 // applyStrictPolicy decides the strict mode of a new target from what the
@@ -268,10 +273,15 @@ func applyStrictPolicy(t *store.Target, opts targetOptions, reason string, check
 	case checkErr != nil:
 		t.Strict = true
 	case reason != "":
+		t.StrictRequired = reason
 		if asked != nil && !*asked {
-			return strictRequiredError{t.FullName(), reason}
+			if !opts.AcknowledgeRisk {
+				return strictRequiredError{t.FullName(), reason}
+			}
+			t.Strict, t.StrictOverride = false, true
+			break
 		}
-		t.Strict, t.StrictRequired = true, reason
+		t.Strict = true
 	default:
 		t.Strict = asked != nil && *asked
 	}
@@ -373,6 +383,9 @@ type targetPatch struct {
 	ScaleSetName *string `json:"scaleSetName"`
 	Strict       *bool   `json:"strict"`
 	MaxJobMins   *int    `json:"maxJobMinutes"`
+	// AcknowledgeRisk accepts turning strict off on a target that must run
+	// strict: a public repository's jobs can then take over the host.
+	AcknowledgeRisk bool `json:"acknowledgeRisk"`
 }
 
 // adminOnly reports whether the patch changes more than whether the target
@@ -427,6 +440,7 @@ func (s *Server) handleUpdateTarget(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "operators can only enable or disable a target")
 		return
 	}
+	override := false // an admin accepted turning strict off on a required target
 	if patch.turnsStrictOff(t) {
 		// Only once GitHub confirms the target need not run strict.
 		reason, err := s.checkStrict(r.Context(), t)
@@ -438,8 +452,13 @@ func (s *Server) handleUpdateTarget(w http.ResponseWriter, r *http.Request) {
 			defer s.mgr.Sync()
 		}
 		if reason != "" {
-			writeErr(w, http.StatusBadRequest, strictRequiredError{t.FullName(), reason}.Error())
-			return
+			if !patch.AcknowledgeRisk {
+				writeErr(w, http.StatusBadRequest, strictRequiredError{t.FullName(), reason}.Error())
+				return
+			}
+			override = true
+			t.StrictRequired = reason
+			s.log.Warn("strict mode turned off on a target that must run strict", "target", t.FullName(), "reason", reason)
 		}
 	}
 	before := targetValues(t)
@@ -447,6 +466,9 @@ func (s *Server) handleUpdateTarget(w http.ResponseWriter, r *http.Request) {
 	if err := patch.apply(&t); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if patch.Strict != nil {
+		t.StrictOverride = override || (!*patch.Strict && t.StrictOverride)
 	}
 	if t.Enabled && (!wasEnabled || !strings.EqualFold(t.ScaleSetName, oldLabel)) && !s.checkDuplicate(w, r, t) {
 		return
@@ -477,12 +499,12 @@ func (s *Server) handleDeleteTarget(w http.ResponseWriter, r *http.Request) {
 }
 
 // targetKeys are the target fields the audit log reports, in order.
-var targetKeys = []string{"enabled", "label", "warm runners", "max parallel", "strict", "job limit (min)"}
+var targetKeys = []string{"enabled", "label", "warm runners", "max parallel", "strict", "strict risk accepted", "job limit (min)"}
 
 // targetValues are the audited fields of t, keyed by targetKeys.
 func targetValues(t store.Target) map[string]string {
 	return map[string]string{
 		"enabled": strconv.FormatBool(t.Enabled), "label": scaleSetName(t), "warm runners": strconv.Itoa(t.MinRunners),
-		"max parallel": strconv.Itoa(t.MaxRunners), "strict": strconv.FormatBool(t.Strict), "job limit (min)": strconv.Itoa(t.MaxJobMinutes),
+		"max parallel": strconv.Itoa(t.MaxRunners), "strict": strconv.FormatBool(t.Strict), "strict risk accepted": strconv.FormatBool(t.StrictOverride), "job limit (min)": strconv.Itoa(t.MaxJobMinutes),
 	}
 }

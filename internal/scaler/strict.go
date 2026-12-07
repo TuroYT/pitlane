@@ -31,7 +31,8 @@ func (m *Manager) ApplyStrictRequirement(t store.Target, reason string) bool {
 
 // EnforceStrictAll asks GitHub, for every target, whether it must run strict
 // (at start, then hourly) and switches the ones that must. When GitHub
-// cannot be asked, a target keeps its current mode.
+// cannot be asked, a target keeps its current mode. A target whose admin
+// turned strict off on purpose (StrictOverride) stays non-strict, with a warning.
 func (m *Manager) EnforceStrictAll(ctx context.Context) {
 	if m.StrictReason == nil {
 		return
@@ -49,6 +50,9 @@ func (m *Manager) EnforceStrictAll(ctx context.Context) {
 		if err != nil {
 			m.log.Warn("cannot check whether the target must run strict, its mode is left unchanged", "target", t.FullName(), "strict", t.Strict, "error", err)
 			continue
+		}
+		if t.StrictOverride && reason != "" {
+			m.log.Warn("strict mode is off on a target that must run strict: an admin accepted the risk", "target", t.FullName(), "reason", reason)
 		}
 		if m.ApplyStrictRequirement(t, reason) {
 			changed = true

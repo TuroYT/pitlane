@@ -60,6 +60,8 @@ var migrations = []string{
 	// and when Pitlane switched it to strict on its own (0 = never).
 	`ALTER TABLE targets ADD COLUMN strict_required TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE targets ADD COLUMN strict_forced_at INTEGER NOT NULL DEFAULT 0`,
+	// An admin turned strict off on a target that must run strict (1).
+	`ALTER TABLE targets ADD COLUMN strict_override INTEGER NOT NULL DEFAULT 0`,
 	// Full workflow reference of a job ("owner/repo/.github/workflows/ci.yml@refs/heads/main"),
 	// which keeps the branch, tag or pull request the job ran for.
 	`ALTER TABLE jobs ADD COLUMN workflow_full_ref TEXT NOT NULL DEFAULT ''`,
