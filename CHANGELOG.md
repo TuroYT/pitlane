@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.2](https://github.com/TuroYT/pitlane/compare/v1.5.1...v1.5.2) (2026-12-08)
+
+
+### Bug Fixes
+
+* **runner:** install pnpm and yarn with npm instead of corepack ([#120](https://github.com/TuroYT/pitlane/issues/120)) ([abe878e](https://github.com/TuroYT/pitlane/commit/abe878efbf8a93bed2bc34ed0c9bf29ef1a30823))
+
 ## [1.5.1](https://github.com/TuroYT/pitlane/compare/v1.5.0...v1.5.1) (2026-12-08)
 
 
