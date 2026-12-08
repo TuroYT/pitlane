@@ -47,6 +47,7 @@ func (s *Server) routes() []route {
 		{"GET /api/runners/{name}/job-log", viewer, s.handleJobLog},
 		{"GET /api/runners/{name}/github", viewer, s.handleGitHubJob},
 		{"GET /api/compare", viewer, s.handleCompare},
+		{"GET /api/releases/{id}", viewer, s.handleRelease},
 
 		// Operators: pause or resume targets (checked in the handler), updates
 		// status, update check, runner image pull.
@@ -69,6 +70,9 @@ func (s *Server) routes() []route {
 		{"POST /api/access-rules", admin, s.handlePutRule},
 		{"DELETE /api/access-rules/{id}", admin, s.handleDeleteRule},
 		{"GET /api/audit", admin, s.handleAudit},
+		{"PUT /api/releases/{id}/config", admin, s.handlePutReleaseConfig},
+		{"POST /api/releases/{id}/pr", admin, s.handleReleasePR},
+		{"POST /api/releases/{id}/publish", admin, s.handleReleasePublish},
 
 		{"/", "", s.handleWeb},
 	}

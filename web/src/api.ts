@@ -421,3 +421,56 @@ export function slowStorageTitle(driver?: string): string {
 export function targetName(t: { kind: string; owner: string; repo?: string }) {
   return t.kind === 'repo' ? `${t.owner}/${t.repo}` : `${t.owner} (organization)`
 }
+
+// ---------------------------------------------------------------- releases
+
+export interface ReleaseSection {
+  type: string
+  section: string
+  hidden?: boolean
+}
+
+export type ReleaseBump = 'none' | 'patch' | 'minor' | 'major'
+
+export interface ReleaseConfig {
+  sections: ReleaseSection[]
+  /** Commit type -> bump; a type that is left out asks for none. */
+  bump: Record<string, ReleaseBump>
+  preMajor: boolean
+  initialVersion: string
+  tagTemplate: string
+  /** '' = the default branch. */
+  branch: string
+  releaseBranch: string
+  /** '' = no changelog file. */
+  changelogPath: string
+  /** '' = no version file. */
+  versionFile: string
+  prTitle: string
+}
+
+export interface ReleaseCommit {
+  sha: string
+  url?: string
+  type: string
+  scope?: string
+  description: string
+  breaking?: boolean
+  breakingNote?: string
+  effect: ReleaseBump
+  inChangelog: boolean
+}
+
+export interface ReleaseView {
+  repo: string
+  config: ReleaseConfig
+  branch: string
+  current: { tag: string; version: string; url: string; publishedAt: number } | null
+  next: { version: string; tag: string; level: 'major' | 'minor' | 'patch' | 'initial' | 'release-as' } | null
+  commits: ReleaseCommit[]
+  truncated?: boolean
+  changelog?: string
+  pr: { number: number; title: string; url: string; version?: string } | null
+  publish: { version: string; tag: string; pr: number; prUrl: string } | null
+  problem?: string
+}

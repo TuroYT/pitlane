@@ -64,6 +64,8 @@ func Manifest(name, baseURL string) map[string]any {
 			"organization_self_hosted_runners": "write", // organisation-level runners
 			"actions":                          "read",
 			"metadata":                         "read",
+			"contents":                         "write", // Releases tab: changelog commit, tag, release
+			"pull_requests":                    "write", // Releases tab: release pull request
 		},
 		"default_events": []string{},
 	}

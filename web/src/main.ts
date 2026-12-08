@@ -9,6 +9,7 @@ const router = createRouter({
     { path: '/', component: () => import('./views/Dashboard.vue') },
     { path: '/targets', component: () => import('./views/Targets.vue') },
     { path: '/jobs', component: () => import('./views/Jobs.vue') },
+    { path: '/releases', component: () => import('./views/Releases.vue') },
     { path: '/settings', component: () => import('./views/Settings.vue'), meta: { role: 'operator' } },
     { path: '/users', component: () => import('./views/Users.vue'), meta: { role: 'admin' } },
     { path: '/audit', component: () => import('./views/Audit.vue'), meta: { role: 'admin' } },

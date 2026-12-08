@@ -581,6 +581,8 @@ func TestManifest(t *testing.T) {
 				"organization_self_hosted_runners": "write",
 				"actions":                          "read",
 				"metadata":                         "read",
+				"contents":                         "write",
+				"pull_requests":                    "write",
 			}
 			perms, _ := m["default_permissions"].(map[string]string)
 			if fmt.Sprint(perms) != fmt.Sprint(wantPerms) {
