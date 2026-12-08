@@ -122,7 +122,7 @@ var migrations = []string{
 	// repository), the runner lookups made for every job and the metrics
 	// windows. jobs_recent replaces jobs_queued, which lacked the id tie-break.
 	`CREATE INDEX jobs_recent ON jobs(queued_at DESC, id DESC)`,
-	`DROP INDEX jobs_queued`,
+	`DROP INDEX IF EXISTS jobs_queued`,
 	`CREATE INDEX jobs_repo ON jobs(owner COLLATE NOCASE, repo COLLATE NOCASE, queued_at DESC, id DESC)`,
 	`CREATE INDEX jobs_runner ON jobs(runner_name)`,
 	`CREATE INDEX jobs_started ON jobs(started_at)`,
@@ -136,8 +136,8 @@ var migrations = []string{
 	// sent none (queued_at = 0), so those jobs do not sink to the bottom.
 	`CREATE INDEX jobs_recent2 ON jobs(COALESCE(NULLIF(queued_at, 0), started_at) DESC, id DESC)`,
 	`CREATE INDEX jobs_repo2 ON jobs(owner COLLATE NOCASE, repo COLLATE NOCASE, COALESCE(NULLIF(queued_at, 0), started_at) DESC, id DESC)`,
-	`DROP INDEX jobs_recent`,
-	`DROP INDEX jobs_repo`,
+	`DROP INDEX IF EXISTS jobs_recent`,
+	`DROP INDEX IF EXISTS jobs_repo`,
 }
 
 // migrate applies, in order, the migrations the database has not run yet.

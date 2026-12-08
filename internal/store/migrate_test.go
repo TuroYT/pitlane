@@ -172,3 +172,53 @@ func TestOpenNewerSchema(t *testing.T) {
 		t.Fatalf("targets %v %v", ts, err)
 	}
 }
+
+// A database may lack an index a migration drops (replaced by hand, or left
+// by an earlier partial run). From every earlier schema, with any one index
+// missing, all the migrations up to the latest must still apply.
+func TestMigrateWithAnyIndexMissing(t *testing.T) {
+	for k := 0; k < len(migrations); k++ {
+		probe := t.TempDir()
+		legacyDB(t, probe, k)
+		pdb, err := sql.Open("sqlite", "file:"+filepath.Join(probe, "pitlane.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := pdb.Query(`SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var indexes []string
+		for rows.Next() {
+			var n string
+			if err := rows.Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			indexes = append(indexes, n)
+		}
+		rows.Close()
+		pdb.Close()
+
+		for _, idx := range indexes {
+			dir := t.TempDir()
+			legacyDB(t, dir, k)
+			db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "pitlane.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`DROP INDEX "` + idx + `"`); err != nil {
+				t.Fatalf("schema %d: drop %s: %v", k, idx, err)
+			}
+			db.Close()
+			s, err := Open(dir)
+			if err != nil {
+				t.Fatalf("schema %d without %s: %v", k, idx, err)
+			}
+			var v int
+			if err := s.db.QueryRow(`SELECT MAX(v) FROM schema_version`).Scan(&v); err != nil || v != len(migrations) {
+				t.Fatalf("schema %d without %s migrated to %d (%v), want %d", k, idx, v, err, len(migrations))
+			}
+			s.Close()
+		}
+	}
+}
