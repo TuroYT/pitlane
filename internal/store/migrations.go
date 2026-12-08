@@ -4,11 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
+	"time"
 )
 
 // migrations is the database schema history. Migration i+1 is recorded in
-// schema_version once applied, so this list is append-only: an entry must
-// never change or move, or databases created by earlier versions break.
+// schema_version once applied, so this list is frozen: an entry must never
+// change or move, and nothing is added to it. New migrations go to
+// namedMigrations.
 var migrations = []string{
 	`CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
 	`CREATE TABLE targets (
@@ -122,7 +125,7 @@ var migrations = []string{
 	// repository), the runner lookups made for every job and the metrics
 	// windows. jobs_recent replaces jobs_queued, which lacked the id tie-break.
 	`CREATE INDEX jobs_recent ON jobs(queued_at DESC, id DESC)`,
-	`DROP INDEX jobs_queued`,
+	`DROP INDEX IF EXISTS jobs_queued`,
 	`CREATE INDEX jobs_repo ON jobs(owner COLLATE NOCASE, repo COLLATE NOCASE, queued_at DESC, id DESC)`,
 	`CREATE INDEX jobs_runner ON jobs(runner_name)`,
 	`CREATE INDEX jobs_started ON jobs(started_at)`,
@@ -136,8 +139,24 @@ var migrations = []string{
 	// sent none (queued_at = 0), so those jobs do not sink to the bottom.
 	`CREATE INDEX jobs_recent2 ON jobs(COALESCE(NULLIF(queued_at, 0), started_at) DESC, id DESC)`,
 	`CREATE INDEX jobs_repo2 ON jobs(owner COLLATE NOCASE, repo COLLATE NOCASE, COALESCE(NULLIF(queued_at, 0), started_at) DESC, id DESC)`,
-	`DROP INDEX jobs_recent`,
-	`DROP INDEX jobs_repo`,
+	`DROP INDEX IF EXISTS jobs_recent`,
+	`DROP INDEX IF EXISTS jobs_repo`,
+}
+
+// A migration with a stable name, recorded in schema_migrations. Unlike the
+// numbered list above, order does not matter: at every start, each one the
+// database has not recorded is applied, whatever the database already holds.
+// Add every new migration here, never to the numbered list.
+type namedMigration struct {
+	id  string
+	sql string
+}
+
+var namedMigrations = []namedMigration{
+	// v1.5.0 added this column in the middle of the numbered list, so a
+	// database upgraded from v1.4 never got it. A database that did get it
+	// skips the duplicate column.
+	{"20261208_targets_strict_override", `ALTER TABLE targets ADD COLUMN strict_override INTEGER NOT NULL DEFAULT 0`},
 }
 
 // migrate applies, in order, the migrations the database has not run yet.
@@ -157,6 +176,34 @@ func (s *Store) migrate() error {
 			return err
 		}
 	}
+	return s.migrateNamed(ctx)
+}
+
+// migrateNamed applies every named migration the database has not recorded.
+// Ones recorded by a newer Pitlane that this binary does not know are left.
+func (s *Store) migrateNamed(ctx context.Context) error {
+	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)`); err != nil {
+		return err
+	}
+	for _, m := range namedMigrations {
+		var n int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE id = ?`, m.id).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			continue
+		}
+		err := s.withTx(ctx, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, m.sql); err != nil && !alreadyAdded(m.sql, err) {
+				return fmt.Errorf("migration %s: %w", m.id, err)
+			}
+			_, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)`, m.id, time.Now().Unix())
+			return err
+		})
+		if err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -164,10 +211,16 @@ func (s *Store) migrate() error {
 // migration that fails leaves nothing behind and runs again on next start.
 func (s *Store) applyMigration(ctx context.Context, i int) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, migrations[i]); err != nil {
+		if _, err := tx.ExecContext(ctx, migrations[i]); err != nil && !alreadyAdded(migrations[i], err) {
 			return fmt.Errorf("migration %d: %w", i+1, err)
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO schema_version (v) VALUES (?)`, i+1)
 		return err
 	})
+}
+
+// alreadyAdded reports whether err only says the column an ADD COLUMN
+// migration adds is already there.
+func alreadyAdded(stmt string, err error) bool {
+	return strings.Contains(stmt, "ADD COLUMN") && strings.Contains(err.Error(), "duplicate column name")
 }
