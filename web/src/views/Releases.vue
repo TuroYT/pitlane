@@ -11,11 +11,13 @@ const repos = computed(() => (live.snap?.targets ?? []).filter((t) => t.kind ===
 const selected = ref<number | null>(null)
 const view = ref<ReleaseView | null>(null)
 const loading = ref(false)
+// One flag for everything that changes something on GitHub or in the saved
+// configuration: those actions never overlap.
 const busy = ref('')
 const error = ref('')
 const notice = ref('')
 
-async function load() {
+async function load(keepForm = false) {
   if (selected.value === null) return
   const id = selected.value
   loading.value = true
@@ -24,7 +26,7 @@ async function load() {
     const v = await api<ReleaseView>(`/api/releases/${id}`)
     if (id !== selected.value) return // another repository was picked meanwhile
     view.value = v
-    resetForm(v.config)
+    if (!keepForm || !form.value) resetForm(v.config)
   } catch (e) {
     if (id !== selected.value) return
     view.value = null
@@ -36,31 +38,41 @@ async function load() {
 
 // The first repository is picked once the live state has the list.
 watch(repos, (list) => {
-  if (selected.value === null && list.length) selected.value = list[0].id
+  if (!list.some((t) => t.id === selected.value)) selected.value = list[0]?.id ?? null
 }, { immediate: true })
 watch(selected, () => {
   notice.value = ''
   view.value = null
   void load()
 })
-onMounted(load)
+onMounted(() => void load())
 
 async function act(what: 'pr' | 'publish') {
-  if (selected.value === null || !view.value) return
+  const id = selected.value
+  if (id === null || !view.value || busy.value) return
   if (what === 'publish' && !confirm(`Publish ${view.value.publish?.tag} on GitHub? This creates the tag and the release.`)) return
   busy.value = what
   error.value = notice.value = ''
   try {
     if (what === 'pr') {
-      view.value = await post<ReleaseView>(`/api/releases/${selected.value}/pr`, {})
-      notice.value = 'The release pull request is up to date.'
+      const v = await post<ReleaseView>(`/api/releases/${id}/pr`, {})
+      if (id === selected.value) {
+        view.value = v
+        notice.value = 'The release pull request is up to date.'
+      }
     } else {
-      const r = await post<{ tag: string }>(`/api/releases/${selected.value}/publish`, {})
-      notice.value = `Published ${r.tag}.`
-      await load()
+      const r = await post<{ tag: string }>(`/api/releases/${id}/publish`, { tag: view.value.publish?.tag })
+      if (id === selected.value) {
+        notice.value = `Published ${r.tag}.`
+        await load(true)
+      }
     }
   } catch (e) {
-    error.value = (e as Error).message
+    if (id !== selected.value) return
+    // The state changed under us (409): show what GitHub says now, and why it was refused.
+    const msg = (e as Error).message
+    if ((e as { status?: number }).status === 409) await load(true)
+    error.value = msg
   } finally {
     busy.value = ''
   }
@@ -70,7 +82,6 @@ async function act(what: 'pr' | 'publish') {
 
 const form = ref<ReleaseConfig | null>(null)
 const rows = ref<TypeRow[]>([])
-const saving = ref(false)
 
 function resetForm(c: ReleaseConfig) {
   form.value = { ...c }
@@ -81,24 +92,50 @@ function addRow() {
   rows.value.push({ type: '', title: '', hidden: false, bump: 'none' })
 }
 
+const formError = ref('')
+const formNotice = ref('')
+
+// Complains about what fromRows would drop or merge silently.
+function checkRows(): string {
+  const seen = new Set<string>()
+  for (const [i, r] of rows.value.entries()) {
+    const type = r.type.trim().toLowerCase()
+    if (!type) {
+      if (r.title.trim() || r.bump !== 'none') return `Row ${i + 1} has a section or a bump but no commit type.`
+      continue
+    }
+    if (seen.has(type)) return `The commit type "${type}" is listed twice.`
+    seen.add(type)
+  }
+  return ''
+}
+
 async function saveConfig() {
-  if (selected.value === null || !form.value) return
-  saving.value = true
-  error.value = notice.value = ''
+  const id = selected.value
+  if (id === null || !form.value || busy.value) return
+  formError.value = formNotice.value = ''
+  const bad = checkRows()
+  if (bad) {
+    formError.value = bad
+    return
+  }
+  busy.value = 'config'
   try {
-    await post(`/api/releases/${selected.value}/config`, { ...form.value, ...fromRows(rows.value) }, 'PUT')
-    notice.value = 'Configuration saved.'
+    await post(`/api/releases/${id}/config`, { ...form.value, ...fromRows(rows.value) }, 'PUT')
+    if (id !== selected.value) return
+    formNotice.value = 'Configuration saved.'
     await load()
   } catch (e) {
-    error.value = (e as Error).message
+    if (id === selected.value) formError.value = (e as Error).message
   } finally {
-    saving.value = false
+    busy.value = ''
   }
 }
 
 const bumps: ReleaseBump[] = ['none', 'patch', 'minor', 'major']
 const prOutdated = computed(() => !!view.value?.pr?.version && !!view.value.next && view.value.pr.version !== view.value.next.version)
-const canPR = computed(() => !!view.value?.next && !view.value.publish && !view.value.problem)
+const noFile = computed(() => !!view.value && !view.value.config.changelogPath && !view.value.config.versionFile)
+const canPR = computed(() => !!view.value?.next && !view.value.publish && !view.value.problem && !noFile.value)
 const gitHubDoc = 'https://github.com/TuroYT/pitlane/blob/main/docs/releases.md'
 </script>
 
@@ -107,7 +144,7 @@ const gitHubDoc = 'https://github.com/TuroYT/pitlane/blob/main/docs/releases.md'
     <div class="page-head">
       <div class="row-between">
         <h1>Releases</h1>
-        <button type="button" class="small" :disabled="loading || selected === null" @click="load">{{ loading ? 'Loading…' : 'Refresh' }}</button>
+        <button type="button" class="small" :disabled="loading || selected === null" @click="load(true)">{{ loading ? 'Loading…' : 'Refresh' }}</button>
       </div>
       <p class="muted">
         Next version and changelog of a repository, worked out from its
@@ -119,11 +156,11 @@ const gitHubDoc = 'https://github.com/TuroYT/pitlane/blob/main/docs/releases.md'
     <p v-if="error" class="alert error" role="alert">{{ error }}</p>
     <p v-if="notice" class="alert info" role="status">{{ notice }}</p>
 
-    <p v-if="!repos.length" class="empty">No repository uses Pitlane yet. Enable one in Repositories first.</p>
+    <p v-if="!repos.length" class="muted">No repository uses Pitlane yet. Enable one in Repositories first.</p>
     <template v-else>
       <label class="repo-pick">
         Repository
-        <select v-model="selected">
+        <select v-model="selected" :disabled="!!busy">
           <option v-for="t in repos" :key="t.id" :value="t.id">{{ targetName(t) }}</option>
         </select>
       </label>
@@ -181,6 +218,8 @@ const gitHubDoc = 'https://github.com/TuroYT/pitlane/blob/main/docs/releases.md'
               {{ busy === 'pr' ? 'Working…' : view.pr ? 'Update the release pull request' : 'Open the release pull request' }}
             </button>
             <span v-if="!view.next && !view.problem" class="muted small">No commit since the last release asks for one.</span>
+            <span v-else-if="noFile" class="muted small">Set a changelog file or a version file in the configuration: the pull request needs a file to change.</span>
+            <span v-else class="muted small">Uses the saved configuration.</span>
           </div>
           <p v-else class="muted small">Your role is read only: an admin opens and publishes releases.</p>
         </section>
@@ -200,7 +239,7 @@ const gitHubDoc = 'https://github.com/TuroYT/pitlane/blob/main/docs/releases.md'
                   <td><span v-if="c.type" class="badge muted">{{ c.type }}{{ c.scope ? `(${c.scope})` : '' }}</span><span v-else class="muted small" title="Not a Conventional Commit">other</span></td>
                   <td>{{ c.description || '—' }}<span v-if="c.breaking" class="badge warn" :title="c.breakingNote">breaking</span></td>
                   <td><span :class="{ muted: c.effect === 'none' }">{{ c.effect }}</span></td>
-                  <td><Icon v-if="c.inChangelog" name="check" label="In the changelog" /><span v-else class="muted">—</span></td>
+                  <td><Icon v-if="c.inChangelog" name="check" label="In the changelog" /><span v-else class="muted" aria-label="Not in the changelog">—</span></td>
                 </tr>
               </tbody>
             </table>
@@ -215,6 +254,8 @@ const gitHubDoc = 'https://github.com/TuroYT/pitlane/blob/main/docs/releases.md'
         <form v-if="isAdmin && form" class="card stack" @submit.prevent="saveConfig">
           <h2>Configuration</h2>
           <p class="muted small">Saved per repository. Nothing is written to the repository: the rules live in Pitlane.</p>
+          <p v-if="formError" class="alert error" role="alert">{{ formError }}</p>
+          <p v-if="formNotice" class="alert info" role="status">{{ formNotice }}</p>
           <div class="grid2">
             <label>Tag template<input v-model="form.tagTemplate" required /><small>Must hold {version}, e.g. v{version}.</small></label>
             <label>First version<input v-model="form.initialVersion" required /><small>Used when the repository has no release.</small></label>
@@ -228,25 +269,25 @@ const gitHubDoc = 'https://github.com/TuroYT/pitlane/blob/main/docs/releases.md'
 
           <div class="table-wrap">
             <table class="table">
-              <thead><tr><th>Commit type</th><th>Changelog section</th><th>Hidden</th><th>Bump</th><th></th></tr></thead>
+              <thead><tr><th>Commit type</th><th>Changelog section</th><th>Hidden</th><th>Bump</th><th><span class="sr-only">Actions</span></th></tr></thead>
               <tbody>
                 <tr v-for="(r, i) in rows" :key="i">
-                  <td><input v-model="r.type" aria-label="Commit type" class="num wide" /></td>
-                  <td><input v-model="r.title" aria-label="Section title" placeholder="not in the changelog" /></td>
-                  <td><input v-model="r.hidden" type="checkbox" aria-label="Hidden section" :disabled="!r.title" /></td>
+                  <td><input v-model="r.type" :aria-label="`Commit type, row ${i + 1}`" class="num wide" /></td>
+                  <td><input v-model="r.title" :aria-label="`Section title of ${r.type || `row ${i + 1}`}`" placeholder="not in the changelog" /></td>
+                  <td><input v-model="r.hidden" type="checkbox" :aria-label="`Hide the section of ${r.type || `row ${i + 1}`}`" :disabled="!r.title" /></td>
                   <td>
-                    <select v-model="r.bump" aria-label="Bump">
+                    <select v-model="r.bump" :aria-label="`Bump of ${r.type || `row ${i + 1}`}`">
                       <option v-for="b in bumps" :key="b" :value="b">{{ b }}</option>
                     </select>
                   </td>
-                  <td><button type="button" class="small" @click="rows.splice(i, 1)">Remove</button></td>
+                  <td><button type="button" class="small" :aria-label="`Remove ${r.type || `row ${i + 1}`}`" @click="rows.splice(i, 1)">Remove</button></td>
                 </tr>
               </tbody>
             </table>
           </div>
           <div class="filters">
             <button type="button" class="small" @click="addRow">Add a type</button>
-            <button type="submit" class="primary" :disabled="saving">{{ saving ? 'Saving…' : 'Save configuration' }}</button>
+            <button type="submit" class="primary" :disabled="!!busy">{{ busy === 'config' ? 'Saving…' : 'Save configuration' }}</button>
           </div>
         </form>
       </template>
