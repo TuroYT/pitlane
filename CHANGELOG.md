@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.5.1](https://github.com/TuroYT/pitlane/compare/v1.5.0...v1.5.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* **docker:** install pnpm with npm instead of corepack ([20347cb](https://github.com/TuroYT/pitlane/commit/20347cbad0d819449a7f624ecc19093a4cb9f0ec))
+* **scaler:** stop preparing slots for jobs canceled while queued ([#117](https://github.com/TuroYT/pitlane/issues/117)) ([81c9016](https://github.com/TuroYT/pitlane/commit/81c9016dbbf605527f2ba07928e2faa56b73d4ac))
+
 ## [1.5.0](https://github.com/TuroYT/pitlane/compare/v1.4.0...v1.5.0) (2026-12-07)
 
 
