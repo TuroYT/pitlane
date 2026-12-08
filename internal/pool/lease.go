@@ -244,6 +244,29 @@ func (p *Pool) Release(ctx context.Context, l Lease) {
 	p.settle(ctx, l.Slot, execErr)
 }
 
+// Abandon gives back a lease whose runner never started (its job was
+// canceled meanwhile). Nothing ran in the slot, so it is not cleaned: the
+// reservation is dropped and the slot is free again. A wipe not done yet
+// stays to do, so it is left to the next lease.
+func (p *Pool) Abandon(ctx context.Context, l Lease) {
+	p.mu.Lock()
+	p.unreserveLocked(l.Slot)
+	s, ok := p.slots[l.Slot]
+	retire, dirty := ok && s.retire, ok && s.dirty
+	if ok {
+		s.wiping = false
+	}
+	p.mu.Unlock()
+	switch {
+	case retire:
+		p.removeRetired(ctx, l.Slot)
+	case dirty:
+		p.setStatus(l.Slot, statusError, "slot must be rebuilt before reuse")
+	default:
+		p.setStatus(l.Slot, statusReady, "")
+	}
+}
+
 // cleanSlot runs releaseScript in slot i. When it fails the slot is marked
 // dirty (its previous owner is kept); the returned exec error, nil when the
 // script itself failed, only explains the failure.

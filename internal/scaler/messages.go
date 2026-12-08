@@ -195,14 +195,21 @@ func (s *scaler) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 	for _, j := range msg.JobStartedMessages {
 		s.jobStarted(ctx, j)
 	}
+	unstarted := 0
 	for _, j := range msg.JobCompletedMessages {
-		s.jobCompleted(j)
+		if s.jobCompleted(j) {
+			unstarted++
+		}
 	}
+	s.t.mu.Lock()
 	if msg.Statistics != nil {
-		s.t.mu.Lock()
 		s.t.desired = msg.Statistics.TotalAssignedJobs
-		s.t.mu.Unlock()
+	} else {
+		// Without statistics, a job that ended before it started (canceled)
+		// must not keep a runner and a slot waiting for it.
+		s.t.desired = max(0, s.t.desired-unstarted)
 	}
+	s.t.mu.Unlock()
 	s.t.m.changed()
 	s.t.reconcile()
 	return nil
@@ -287,12 +294,15 @@ func (s *scaler) jobStarted(ctx context.Context, j *scaleset.JobStarted) {
 }
 
 // jobCompleted records a finished job and forgets it everywhere it waited.
-func (s *scaler) jobCompleted(j *scaleset.JobCompleted) {
+// It reports whether the job ended while still waiting for a runner
+// (canceled before it started).
+func (s *scaler) jobCompleted(j *scaleset.JobCompleted) (unstarted bool) {
 	job := s.job(j.JobMessageBase)
 	job.RunnerName = j.RunnerName
 	job.Result = cmp.Or(j.Result, "canceled")
 	job.FinishedAt = unixOrNow(j.FinishTime)
 	s.t.mu.Lock()
+	_, unstarted = s.t.pending[j.JobID]
 	delete(s.t.pending, j.JobID)
 	delete(s.t.lost, j.JobID)
 	if r, ok := s.t.runners[j.RunnerName]; ok && r.jobID == j.JobID {
@@ -300,4 +310,5 @@ func (s *scaler) jobCompleted(j *scaleset.JobCompleted) {
 	}
 	s.t.mu.Unlock()
 	s.upsertJob(job)
+	return unstarted
 }
