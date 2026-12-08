@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 )
 
 // migrations is the database schema history. Migration i+1 is recorded in
@@ -138,7 +139,15 @@ var migrations = []string{
 	`CREATE INDEX jobs_repo2 ON jobs(owner COLLATE NOCASE, repo COLLATE NOCASE, COALESCE(NULLIF(queued_at, 0), started_at) DESC, id DESC)`,
 	`DROP INDEX IF EXISTS jobs_recent`,
 	`DROP INDEX IF EXISTS jobs_repo`,
+	// strict_override was first added in the middle of this list (v1.5.0), so a
+	// database already at version 41 never ran it. Add it here for those; the
+	// ones that did get it from the middle entry skip the duplicate column.
+	`ALTER TABLE targets ADD COLUMN strict_override INTEGER NOT NULL DEFAULT 0`,
 }
+
+// Never insert a migration before the last one: a database is only known by
+// how many it ran, so an inserted one is skipped by every database past it.
+// Append instead.
 
 // migrate applies, in order, the migrations the database has not run yet.
 // A database written by a newer Pitlane (more migrations than this binary
@@ -164,10 +173,16 @@ func (s *Store) migrate() error {
 // migration that fails leaves nothing behind and runs again on next start.
 func (s *Store) applyMigration(ctx context.Context, i int) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, migrations[i]); err != nil {
+		if _, err := tx.ExecContext(ctx, migrations[i]); err != nil && !alreadyAdded(migrations[i], err) {
 			return fmt.Errorf("migration %d: %w", i+1, err)
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO schema_version (v) VALUES (?)`, i+1)
 		return err
 	})
+}
+
+// alreadyAdded reports whether err only says the column an ADD COLUMN
+// migration adds is already there.
+func alreadyAdded(stmt string, err error) bool {
+	return strings.Contains(stmt, "ADD COLUMN") && strings.Contains(err.Error(), "duplicate column name")
 }

@@ -26,7 +26,9 @@ func legacyDB(t *testing.T, dir string, k int) {
 	}
 	exec(`CREATE TABLE schema_version (v INTEGER NOT NULL)`)
 	for i := range k {
-		exec(migrations[i])
+		if _, err := db.Exec(migrations[i]); err != nil && !alreadyAdded(migrations[i], err) {
+			t.Fatalf("schema %d: %s: %v", k, migrations[i], err)
+		}
 		exec(`INSERT INTO schema_version (v) VALUES (?)`, i+1)
 	}
 	has := func(table string) bool {
@@ -220,5 +222,49 @@ func TestMigrateWithAnyIndexMissing(t *testing.T) {
 			}
 			s.Close()
 		}
+	}
+}
+
+// A database written by v1.4.0 (41 migrations) lacks strict_override: v1.5.0
+// inserted that migration in the middle of the list, so it was skipped. It
+// must get the column, and a fresh database must not fail on the duplicate.
+func TestMigrateFromV140AddsStrictOverride(t *testing.T) {
+	const col = `ALTER TABLE targets ADD COLUMN strict_override INTEGER NOT NULL DEFAULT 0`
+	var v140 []string
+	skipped := false
+	for _, m := range migrations {
+		if m == col && !skipped {
+			skipped = true
+			continue
+		}
+		v140 = append(v140, m)
+	}
+	v140 = v140[:41]
+
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "pitlane.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE schema_version (v INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	for i, m := range v140 {
+		if _, err := db.Exec(m); err != nil {
+			t.Fatalf("v1.4.0 schema %d: %v", i+1, err)
+		}
+		if _, err := db.Exec(`INSERT INTO schema_version (v) VALUES (?)`, i+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatalf("upgrade from v1.4.0: %v", err)
+	}
+	defer s.Close()
+	if _, err := s.db.Exec(`SELECT strict_override FROM targets`); err != nil {
+		t.Fatalf("strict_override missing after upgrade: %v", err)
 	}
 }
