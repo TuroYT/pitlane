@@ -128,6 +128,9 @@ func TestCommitsSince(t *testing.T) {
 	if _, _, err := testRepo().CommitsSince(context.Background(), "rel/1", "main"); err != nil {
 		t.Fatal(err)
 	}
+	if len(*reqs) != 1 || (*reqs)[0].path != "/repos/acme/web/compare/rel%2F1...main" {
+		t.Fatalf("%+v", *reqs)
+	}
 }
 
 func TestBranches(t *testing.T) {
