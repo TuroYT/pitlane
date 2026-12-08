@@ -26,9 +26,7 @@ func legacyDB(t *testing.T, dir string, k int) {
 	}
 	exec(`CREATE TABLE schema_version (v INTEGER NOT NULL)`)
 	for i := range k {
-		if _, err := db.Exec(migrations[i]); err != nil && !alreadyAdded(migrations[i], err) {
-			t.Fatalf("schema %d: %s: %v", k, migrations[i], err)
-		}
+		exec(migrations[i])
 		exec(`INSERT INTO schema_version (v) VALUES (?)`, i+1)
 	}
 	has := func(table string) bool {
@@ -229,7 +227,7 @@ func TestMigrateWithAnyIndexMissing(t *testing.T) {
 // inserted that migration in the middle of the list, so it was skipped. It
 // must get the column, and a fresh database must not fail on the duplicate.
 func TestMigrateFromV140AddsStrictOverride(t *testing.T) {
-	const col = `ALTER TABLE targets ADD COLUMN strict_override INTEGER NOT NULL DEFAULT 0`
+	col := namedMigrations[0].sql
 	var v140 []string
 	skipped := false
 	for _, m := range migrations {
@@ -266,5 +264,43 @@ func TestMigrateFromV140AddsStrictOverride(t *testing.T) {
 	defer s.Close()
 	if _, err := s.db.Exec(`SELECT strict_override FROM targets`); err != nil {
 		t.Fatalf("strict_override missing after upgrade: %v", err)
+	}
+}
+
+// Named migrations apply on every start whatever the numbered version says,
+// and one already recorded is not run again.
+func TestNamedMigrationsAlwaysApply(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := func() int {
+		var n int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := count(); n != len(namedMigrations) {
+		t.Fatalf("%d recorded, want %d", n, len(namedMigrations))
+	}
+	// Forget them: the next start applies them again without failing on a
+	// column that is already there.
+	if _, err := s.db.Exec(`DELETE FROM schema_migrations`); err != nil {
+		t.Fatal(err)
+	}
+	// An id from a newer Pitlane is left alone.
+	if _, err := s.db.Exec(`INSERT INTO schema_migrations (id, applied_at) VALUES ('from_the_future', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, err = Open(dir)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer s.Close()
+	if n := count(); n != len(namedMigrations)+1 {
+		t.Fatalf("%d recorded after reopening, want %d", n, len(namedMigrations)+1)
 	}
 }

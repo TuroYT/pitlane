@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // migrations is the database schema history. Migration i+1 is recorded in
-// schema_version once applied, so this list is append-only: an entry must
-// never change or move, or databases created by earlier versions break.
+// schema_version once applied, so this list is frozen: an entry must never
+// change or move, and nothing is added to it. New migrations go to
+// namedMigrations.
 var migrations = []string{
 	`CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
 	`CREATE TABLE targets (
@@ -139,15 +141,23 @@ var migrations = []string{
 	`CREATE INDEX jobs_repo2 ON jobs(owner COLLATE NOCASE, repo COLLATE NOCASE, COALESCE(NULLIF(queued_at, 0), started_at) DESC, id DESC)`,
 	`DROP INDEX IF EXISTS jobs_recent`,
 	`DROP INDEX IF EXISTS jobs_repo`,
-	// strict_override was first added in the middle of this list (v1.5.0), so a
-	// database already at version 41 never ran it. Add it here for those; the
-	// ones that did get it from the middle entry skip the duplicate column.
-	`ALTER TABLE targets ADD COLUMN strict_override INTEGER NOT NULL DEFAULT 0`,
 }
 
-// Never insert a migration before the last one: a database is only known by
-// how many it ran, so an inserted one is skipped by every database past it.
-// Append instead.
+// A migration with a stable name, recorded in schema_migrations. Unlike the
+// numbered list above, order does not matter: at every start, each one the
+// database has not recorded is applied, whatever the database already holds.
+// Add every new migration here, never to the numbered list.
+type namedMigration struct {
+	id  string
+	sql string
+}
+
+var namedMigrations = []namedMigration{
+	// v1.5.0 added this column in the middle of the numbered list, so a
+	// database upgraded from v1.4 never got it. A database that did get it
+	// skips the duplicate column.
+	{"20261208_targets_strict_override", `ALTER TABLE targets ADD COLUMN strict_override INTEGER NOT NULL DEFAULT 0`},
+}
 
 // migrate applies, in order, the migrations the database has not run yet.
 // A database written by a newer Pitlane (more migrations than this binary
@@ -163,6 +173,34 @@ func (s *Store) migrate() error {
 	}
 	for i := applied; i < len(migrations); i++ {
 		if err := s.applyMigration(ctx, i); err != nil {
+			return err
+		}
+	}
+	return s.migrateNamed(ctx)
+}
+
+// migrateNamed applies every named migration the database has not recorded.
+// Ones recorded by a newer Pitlane that this binary does not know are left.
+func (s *Store) migrateNamed(ctx context.Context) error {
+	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)`); err != nil {
+		return err
+	}
+	for _, m := range namedMigrations {
+		var n int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE id = ?`, m.id).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			continue
+		}
+		err := s.withTx(ctx, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, m.sql); err != nil && !alreadyAdded(m.sql, err) {
+				return fmt.Errorf("migration %s: %w", m.id, err)
+			}
+			_, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)`, m.id, time.Now().Unix())
+			return err
+		})
+		if err != nil {
 			return err
 		}
 	}
