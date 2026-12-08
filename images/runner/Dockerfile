@@ -49,7 +49,8 @@ RUN set -eux; \
     apt-get update; apt-get install -y --no-install-recommends postgresql-client; rm -rf /var/lib/apt/lists/*; \
     pg_dump --version
 
-# Node.js LTS with corepack (pnpm / yarn), like ubuntu-latest.
+# Node.js with pnpm / yarn. node:25+ no longer ships corepack, so install
+# them directly with npm (pinned).
 RUN set -eux; \
     arch="$(case "${TARGETARCH:-amd64}" in arm64) echo arm64 ;; *) echo x64 ;; esac)"; \
     file="node-v${NODE_VERSION}-linux-${arch}.tar.xz"; \
@@ -61,8 +62,9 @@ RUN set -eux; \
     echo "${sum}  ${file}" | sha256sum -c -; \
     tar -xJf "$file" -C /usr/local --strip-components=1 --no-same-owner; \
     cd /; rm -rf "$tmp"; \
-    corepack enable; \
-    test "$(node --version)" = "v${NODE_VERSION}"; npm --version
+    test "$(node --version)" = "v${NODE_VERSION}"; npm --version; \
+    npm install -g pnpm@12.16.1 yarn@1.22.22; \
+    pnpm --version; yarn --version
 
 # GitHub CLI.
 RUN set -eux; \
