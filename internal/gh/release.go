@@ -230,13 +230,17 @@ type PullRequest struct {
 	URL            string    `json:"html_url"`
 	MergedAt       time.Time `json:"merged_at"`
 	MergeCommitSHA string    `json:"merge_commit_sha"`
+	// Base is the branch the pull request targets.
+	Base struct {
+		Ref string `json:"ref"`
+	} `json:"base"`
 }
 
 // PullRequests lists the pull requests from a branch of the repository,
 // newest first.
 func (r Repository) PullRequests(ctx context.Context, branch, state string) ([]PullRequest, error) {
 	var v []PullRequest
-	u := r.path("pulls?state=%s&head=%s&sort=updated&direction=desc&per_page=10", state, url.QueryEscape(r.Owner+":"+branch))
+	u := r.path("pulls?state=%s&head=%s&sort=updated&direction=desc&per_page=30", state, url.QueryEscape(r.Owner+":"+branch))
 	if err := r.get(ctx, u, &v); err != nil {
 		return nil, err
 	}
@@ -259,10 +263,15 @@ func (r Repository) UpdatePullRequest(ctx context.Context, number int, title, bo
 	return pr, err
 }
 
-// TagExists reports whether the tag exists.
-func (r Repository) TagExists(ctx context.Context, tag string) (bool, error) {
-	var v struct{}
-	return r.getOptional(ctx, r.path("git/ref/tags/%s", escapeRef(tag)), &v)
+// ReleaseByTag returns the published release of a tag, nil when there is none
+// (the tag itself may exist).
+func (r Repository) ReleaseByTag(ctx context.Context, tag string) (*ReleaseInfo, error) {
+	var v ReleaseInfo
+	found, err := r.getOptional(ctx, r.path("releases/tags/%s", escapeRef(tag)), &v)
+	if err != nil || !found {
+		return nil, err
+	}
+	return &v, nil
 }
 
 // CreateRelease publishes a release, creating its tag at target (a commit

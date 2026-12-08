@@ -65,7 +65,7 @@ optional [Releases tab](releases.md), to open release pull requests:
 | Repository → Contents: read & write, Pull requests: read & write | the [Releases tab](releases.md) only: read commits and releases, commit the changelog, open the release pull request, create the tag and the release |
 
 An App created before the Releases tab does not have the last two permissions:
-the tab explains what is missing, and [Releases](releases.md#permissions) says how to add them.
+the tab then reports that GitHub refused the request, and [Releases](releases.md#permissions) says how to add them.
 
 ## 3. Install the App and sign in
 

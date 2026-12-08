@@ -41,7 +41,11 @@ func VersionFromTag(template, tag string) (Version, error) {
 	if !ok || !strings.HasPrefix(tag, prefix) || !strings.HasSuffix(tag, suffix) || len(tag) < len(prefix)+len(suffix) {
 		return Version{}, fmt.Errorf("the tag %q does not match the template %q", tag, template)
 	}
-	return ParseVersion(tag[len(prefix) : len(tag)-len(suffix)])
+	v := tag[len(prefix) : len(tag)-len(suffix)]
+	if strings.HasPrefix(v, "v") || v != strings.TrimSpace(v) {
+		return Version{}, fmt.Errorf("the tag %q does not match the template %q", tag, template)
+	}
+	return ParseVersion(v)
 }
 
 // Less reports whether v is lower than o.

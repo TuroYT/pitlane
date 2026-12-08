@@ -38,6 +38,10 @@ func ParseCommit(sha, url, message string) Commit {
 	if c.Type == "" {
 		return c // free-form message: nothing else is read
 	}
+	// Footers are read outside code blocks and quotes, and Release-As only in
+	// the last paragraph: a pull request description pasted as the body must
+	// not steer the version.
+	body = unquoted(body)
 	if m := breakingFooter.FindStringSubmatch(body); m != nil {
 		c.Breaking = true
 		c.BreakingMsg = strings.TrimSpace(m[1])
@@ -45,10 +49,37 @@ func ParseCommit(sha, url, message string) Commit {
 	if c.Breaking && c.BreakingMsg == "" {
 		c.BreakingMsg = c.Description
 	}
-	if m := releaseAsFooter.FindStringSubmatch(body); m != nil {
+	if m := releaseAsFooter.FindStringSubmatch(lastParagraph(body)); m != nil {
 		if v, err := ParseVersion(m[1]); err == nil {
 			c.ReleaseAs = &v
 		}
 	}
 	return c
+}
+
+// unquoted drops the fenced code blocks and the quoted lines of a message body.
+func unquoted(body string) string {
+	var out []string
+	fenced := false
+	for _, l := range strings.Split(body, "\n") {
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
+			fenced = !fenced
+			continue
+		}
+		if fenced || strings.HasPrefix(t, ">") {
+			continue
+		}
+		out = append(out, l)
+	}
+	return strings.Join(out, "\n")
+}
+
+// lastParagraph is the text after the last blank line: the footer block.
+func lastParagraph(body string) string {
+	body = strings.TrimSpace(body)
+	if i := strings.LastIndex(body, "\n\n"); i >= 0 {
+		return body[i+2:]
+	}
+	return body
 }

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/TuroYT/pitlane/internal/gh"
@@ -30,7 +31,7 @@ type releaseRepo interface {
 	PullRequests(ctx context.Context, branch, state string) ([]gh.PullRequest, error)
 	CreatePullRequest(ctx context.Context, head, base, title, body string) (gh.PullRequest, error)
 	UpdatePullRequest(ctx context.Context, number int, title, body string) (gh.PullRequest, error)
-	TagExists(ctx context.Context, tag string) (bool, error)
+	ReleaseByTag(ctx context.Context, tag string) (*gh.ReleaseInfo, error)
 	CreateRelease(ctx context.Context, tag, target, name, notes string) (gh.ReleaseInfo, error)
 }
 
@@ -46,6 +47,13 @@ func (s *Server) repoClient(ctx context.Context, t store.Target) (releaseRepo, e
 		return nil, err
 	}
 	return gh.Repository{Token: tok, Owner: t.Owner, Name: t.Repo}, nil
+}
+
+// releaseLock returns the lock serializing the changes made on one
+// repository.
+func (s *Server) releaseLock(t store.Target) *sync.Mutex {
+	m, _ := s.releaseLocks.LoadOrStore(t.ID, &sync.Mutex{})
+	return m.(*sync.Mutex)
 }
 
 // releaseConfigKey is the setting holding the release configuration of a
@@ -87,6 +95,8 @@ type releaseView struct {
 	// Problem says why nothing can be computed (a tag that does not match the
 	// template), so the configuration can be fixed.
 	Problem string `json:"problem,omitempty"`
+
+	head string // newest commit read: what the changelog was built from
 }
 
 type releaseTag struct {
@@ -138,37 +148,49 @@ func (s *Server) releaseTarget(w http.ResponseWriter, r *http.Request) (store.Ta
 	return t, ok
 }
 
+// releaseBase finds the released branch and the latest release. problem is
+// set instead of cur when the latest release does not match the template.
+func releaseBase(ctx context.Context, repo releaseRepo, cfg release.Config) (branch string, latest *gh.ReleaseInfo, cur *release.Version, problem string, err error) {
+	if branch = cfg.Branch; branch == "" {
+		if branch, err = repo.DefaultBranch(ctx); err != nil {
+			return
+		}
+	}
+	if latest, err = repo.LatestRelease(ctx); err != nil || latest == nil {
+		return
+	}
+	ver, verr := release.VersionFromTag(cfg.TagTemplate, latest.Tag)
+	if verr != nil {
+		problem = "The latest release of the repository (" + latest.Tag + ") does not match the tag template " +
+			strconv.Quote(cfg.TagTemplate) + ": change the template, or the release it follows."
+		return
+	}
+	cur = &ver
+	return
+}
+
 // releaseState reads GitHub and works out what a release would be.
 func (s *Server) releaseState(ctx context.Context, t store.Target, repo releaseRepo) (releaseView, error) {
 	cfg := s.releaseConfig(t)
 	v := releaseView{Repo: t.FullName(), Config: cfg, Commits: []releaseItem{}}
-	var err error
-	if v.Branch = cfg.Branch; v.Branch == "" {
-		if v.Branch, err = repo.DefaultBranch(ctx); err != nil {
-			return v, err
-		}
-	}
-	latest, err := repo.LatestRelease(ctx)
-	if err != nil {
+	branch, latest, cur, problem, err := releaseBase(ctx, repo, cfg)
+	v.Branch, v.Problem = branch, problem
+	if err != nil || problem != "" {
 		return v, err
 	}
-	var cur *release.Version
 	prevTag := ""
 	if latest != nil {
-		ver, verr := release.VersionFromTag(cfg.TagTemplate, latest.Tag)
-		if verr != nil {
-			v.Problem = "The latest release of the repository (" + latest.Tag + ") does not match the tag template " +
-				strconv.Quote(cfg.TagTemplate) + ": change the template, or the release it follows."
-			return v, nil
-		}
-		cur, prevTag = &ver, latest.Tag
-		v.Current = &releaseTag{Tag: latest.Tag, Version: ver.String(), URL: latest.URL, PublishedAt: latest.PublishedAt.Unix()}
+		prevTag = latest.Tag
+		v.Current = &releaseTag{Tag: latest.Tag, Version: cur.String(), URL: latest.URL, PublishedAt: latest.PublishedAt.Unix()}
 	}
 	raw, truncated, err := repo.CommitsSince(ctx, prevTag, v.Branch)
 	if err != nil {
 		return v, err
 	}
 	v.Truncated = truncated
+	if len(raw) > 0 {
+		v.head = raw[0].SHA
+	}
 	commits := make([]release.Commit, len(raw))
 	for i, c := range raw {
 		commits[i] = release.ParseCommit(c.SHA, c.URL, c.Message)
@@ -189,7 +211,7 @@ func (s *Server) releaseState(ctx context.Context, t store.Target, repo releaseR
 	} else if !errors.Is(err, release.ErrNothingToRelease) {
 		return v, err
 	}
-	if v.PR, v.Publish, err = s.releasePRs(ctx, repo, cfg); err != nil {
+	if v.PR, v.Publish, err = s.releasePRs(ctx, repo, cfg, v.Branch, cur); err != nil {
 		return v, err
 	}
 	return v, nil
@@ -197,7 +219,7 @@ func (s *Server) releaseState(ctx context.Context, t store.Target, repo releaseR
 
 // releasePRs finds the open release pull request and a merged one whose
 // release is not published yet.
-func (s *Server) releasePRs(ctx context.Context, repo releaseRepo, cfg release.Config) (*releasePR, *releasePublish, error) {
+func (s *Server) releasePRs(ctx context.Context, repo releaseRepo, cfg release.Config, branch string, cur *release.Version) (*releasePR, *releasePublish, error) {
 	var open *releasePR
 	prs, err := repo.PullRequests(ctx, cfg.ReleaseBranch, "open")
 	if err != nil {
@@ -214,17 +236,22 @@ func (s *Server) releasePRs(ctx context.Context, repo releaseRepo, cfg release.C
 		return nil, nil, err
 	}
 	for _, pr := range closed {
-		if pr.MergedAt.IsZero() {
+		if pr.MergedAt.IsZero() || (pr.Base.Ref != "" && pr.Base.Ref != branch) {
 			continue
 		}
 		ver, notes, ok := release.ParsePRBody(pr.Body)
 		if !ok {
 			continue
 		}
-		// Only the most recent merged release pull request can be pending.
+		// Only the most recent merged release pull request can be pending,
+		// and not once its version was passed or its release published (a tag
+		// without release, left by a failed publish, still is pending).
+		if cur != nil && !cur.Less(ver) {
+			return open, nil, nil
+		}
 		tag := release.Tag(cfg.TagTemplate, ver)
-		exists, err := repo.TagExists(ctx, tag)
-		if err != nil || exists {
+		published, err := repo.ReleaseByTag(ctx, tag)
+		if err != nil || published != nil {
 			return open, nil, err
 		}
 		return open, &releasePublish{Version: ver.String(), Tag: tag, PR: pr.Number, PRURL: pr.URL, notes: notes, target: pr.MergeCommitSHA}, nil
@@ -237,10 +264,10 @@ func (s *Server) releaseFailure(w http.ResponseWriter, r *http.Request, err erro
 	switch {
 	case gh.IsStatus(err, http.StatusUnauthorized), gh.IsStatus(err, http.StatusForbidden), gh.IsStatus(err, http.StatusNotFound):
 		s.internalErr(w, r, http.StatusBadGateway, "github_releases_access",
-			"GitHub refused the request: the GitHub App needs the Contents and Pull requests permissions on this repository, and the installation must accept them (see docs/releases.md)", err)
+			"GitHub refused the request or could not find what was asked: most often the GitHub App lacks the Contents and Pull requests permissions on this repository, or the installation did not accept them (see docs/releases.md)", err)
 	case gh.IsStatus(err, http.StatusUnprocessableEntity), gh.IsStatus(err, http.StatusConflict):
 		s.internalErr(w, r, http.StatusBadGateway, "github_releases_rejected",
-			"GitHub rejected the change: a ruleset or branch protection may forbid creating this branch or tag for the GitHub App", err)
+			"GitHub rejected the change: a ruleset or branch protection may forbid it for the GitHub App, or the tag or release already exists (see docs/releases.md)", err)
 	default:
 		s.internalErr(w, r, http.StatusBadGateway, "github_releases", "cannot read or change the releases of this repository on GitHub", err)
 	}
@@ -271,13 +298,21 @@ func (s *Server) handlePutReleaseConfig(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	lock := s.releaseLock(t)
+	lock.Lock()
+	defer lock.Unlock()
 	cfg := release.Default()
-	cfg.Bump = nil // a body that leaves bump out must not keep the defaults' rules half way
 	if !readJSON(w, http.MaxBytesReader(w, r.Body, 64<<10), &cfg) {
 		return
 	}
-	if cfg.Bump == nil {
-		cfg.Bump = release.Default().Bump
+	// An explicit null reads as "keep the default", not as "nothing".
+	if d := release.Default(); cfg.Sections == nil || cfg.Bump == nil {
+		if cfg.Sections == nil {
+			cfg.Sections = d.Sections
+		}
+		if cfg.Bump == nil {
+			cfg.Bump = d.Bump
+		}
 	}
 	cfg, err := cfg.Validate()
 	if err != nil {
@@ -300,8 +335,9 @@ func (s *Server) handleReleasePR(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.releaseMu.Lock()
-	defer s.releaseMu.Unlock()
+	lock := s.releaseLock(t)
+	lock.Lock()
+	defer lock.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), releaseTimeout)
 	defer cancel()
 	repo, err := s.repoClient(ctx, t)
@@ -322,6 +358,9 @@ func (s *Server) handleReleasePR(w http.ResponseWriter, r *http.Request) {
 	case v.Publish != nil:
 		writeErr(w, http.StatusConflict, "the release "+v.Publish.Tag+" was merged and is not published yet: publish it first")
 		return
+	case v.Truncated:
+		writeErr(w, http.StatusConflict, "more than 500 commits since the last release: the newest ones cannot be read, so the version and the changelog would be wrong. Publish a release by hand first")
+		return
 	case v.Next == nil:
 		writeErr(w, http.StatusConflict, "no commit since the last release asks for a new one")
 		return
@@ -340,39 +379,52 @@ func (s *Server) handleReleasePR(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, v)
 }
 
-// writeReleasePR rebuilds the release branch on the head of the released
-// branch, commits the changelog and the version file, and opens or updates
-// the pull request.
-func (s *Server) writeReleasePR(ctx context.Context, repo releaseRepo, v releaseView, next release.Version) (gh.PullRequest, error) {
+// writeReleasePR rebuilds the release branch on the newest commit the
+// changelog was built from, commits the changelog and the version file, and
+// opens or updates the pull request. Files are read before the branch is
+// touched, and the branch is put back if a write fails, so an open pull
+// request never ends up empty.
+func (s *Server) writeReleasePR(ctx context.Context, repo releaseRepo, v releaseView, next release.Version) (pr gh.PullRequest, err error) {
 	cfg := v.Config
-	base, err := repo.BranchSHA(ctx, v.Branch)
-	if err != nil {
-		return gh.PullRequest{}, err
-	}
+	base := v.head
 	if base == "" {
-		return gh.PullRequest{}, errors.New("the released branch does not exist: " + v.Branch)
-	}
-	// The branch is Pitlane's own: it is rebuilt from scratch each time.
-	if err := repo.ResetBranch(ctx, cfg.ReleaseBranch, base); err != nil {
-		return gh.PullRequest{}, err
+		return pr, errors.New("no commit to release")
 	}
 	title := cfg.Title(next)
+	type change struct{ path, content, sha string }
+	var changes []change
 	if cfg.ChangelogPath != "" {
 		f, _, err := repo.ReadFile(ctx, cfg.ChangelogPath, base)
 		if err != nil {
-			return gh.PullRequest{}, err
+			return pr, err
 		}
-		if err := repo.WriteFile(ctx, cfg.ChangelogPath, cfg.ReleaseBranch, title, release.Prepend(f.Content, v.Changelog), f.SHA); err != nil {
-			return gh.PullRequest{}, err
-		}
+		changes = append(changes, change{cfg.ChangelogPath, release.Prepend(f.Content, v.Changelog), f.SHA})
 	}
 	if cfg.VersionFile != "" {
 		f, _, err := repo.ReadFile(ctx, cfg.VersionFile, base)
 		if err != nil {
-			return gh.PullRequest{}, err
+			return pr, err
 		}
-		if err := repo.WriteFile(ctx, cfg.VersionFile, cfg.ReleaseBranch, title, next.String()+"\n", f.SHA); err != nil {
-			return gh.PullRequest{}, err
+		changes = append(changes, change{cfg.VersionFile, next.String() + "\n", f.SHA})
+	}
+	old, err := repo.BranchSHA(ctx, cfg.ReleaseBranch)
+	if err != nil {
+		return pr, err
+	}
+	// The branch is Pitlane's own: it is rebuilt from scratch each time.
+	if err := repo.ResetBranch(ctx, cfg.ReleaseBranch, base); err != nil {
+		return pr, err
+	}
+	defer func() {
+		if err != nil && old != "" {
+			if rerr := repo.ResetBranch(context.WithoutCancel(ctx), cfg.ReleaseBranch, old); rerr != nil {
+				s.log.Error("restore the release branch", "branch", cfg.ReleaseBranch, "error", rerr)
+			}
+		}
+	}()
+	for _, c := range changes {
+		if err := repo.WriteFile(ctx, c.path, cfg.ReleaseBranch, title, c.content, c.sha); err != nil {
+			return pr, err
 		}
 	}
 	body := release.PRBody(next, v.Changelog)
@@ -389,8 +441,9 @@ func (s *Server) handleReleasePublish(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.releaseMu.Lock()
-	defer s.releaseMu.Unlock()
+	lock := s.releaseLock(t)
+	lock.Lock()
+	defer lock.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), releaseTimeout)
 	defer cancel()
 	repo, err := s.repoClient(ctx, t)
@@ -398,8 +451,21 @@ func (s *Server) handleReleasePublish(w http.ResponseWriter, r *http.Request) {
 		s.internalErr(w, r, http.StatusBadGateway, "github_token", "cannot get a GitHub token for "+t.FullName(), err)
 		return
 	}
+	var body struct {
+		Tag string `json:"tag"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body) // the tag is optional
 	cfg := s.releaseConfig(t)
-	_, pub, err := s.releasePRs(ctx, repo, cfg)
+	branch, _, cur, problem, err := releaseBase(ctx, repo, cfg)
+	if err != nil {
+		s.releaseFailure(w, r, err)
+		return
+	}
+	if problem != "" {
+		writeErr(w, http.StatusConflict, problem)
+		return
+	}
+	_, pub, err := s.releasePRs(ctx, repo, cfg, branch, cur)
 	if err != nil {
 		s.releaseFailure(w, r, err)
 		return
@@ -408,15 +474,13 @@ func (s *Server) handleReleasePublish(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "no merged release pull request is waiting to be published")
 		return
 	}
+	if body.Tag != "" && body.Tag != pub.Tag {
+		writeErr(w, http.StatusConflict, "the release waiting to be published is "+pub.Tag+", not "+body.Tag+": check it and try again")
+		return
+	}
 	target := pub.target
 	if target == "" {
-		target = cfg.Branch
-	}
-	if target == "" {
-		if target, err = repo.DefaultBranch(ctx); err != nil {
-			s.releaseFailure(w, r, err)
-			return
-		}
+		target = branch
 	}
 	rel, err := repo.CreateRelease(ctx, pub.Tag, target, pub.Tag, pub.notes)
 	if err != nil {

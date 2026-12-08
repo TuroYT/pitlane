@@ -51,8 +51,9 @@ type Server struct {
 	compare compareCache // GET /api/compare
 	jobIDs  jobIDCache   // runner job -> GitHub job ID (see handleGitHubJob)
 
-	// releaseMu serializes the changes the Releases tab makes on GitHub.
-	releaseMu sync.Mutex
+	// releaseLocks serializes, per target, the changes the Releases tab makes
+	// (see releaseLock).
+	releaseLocks sync.Map
 
 	// mu guards setupToken and states.
 	mu         sync.Mutex

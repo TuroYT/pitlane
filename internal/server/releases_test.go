@@ -15,15 +15,17 @@ import (
 
 // fakeRepo is a GitHub repository in memory.
 type fakeRepo struct {
-	latest   *gh.ReleaseInfo
-	commits  []gh.RepoCommit
-	head     string
-	files    map[string]string // by "branch:path"
-	branches map[string]string
-	open     []gh.PullRequest
-	closed   []gh.PullRequest
-	tags     map[string]bool
-	err      error // returned by every call
+	latest    *gh.ReleaseInfo
+	commits   []gh.RepoCommit
+	head      string
+	files     map[string]string // by "branch:path"
+	branches  map[string]string
+	open      []gh.PullRequest
+	closed    []gh.PullRequest
+	tags      map[string]bool // tags with a published release
+	truncated bool
+	failWrite error // returned by WriteFile
+	err       error // returned by every call
 
 	created []gh.PullRequest
 	updated []int
@@ -39,7 +41,7 @@ func (f *fakeRepo) LatestRelease(context.Context) (*gh.ReleaseInfo, error) {
 	return f.latest, f.err
 }
 func (f *fakeRepo) CommitsSince(context.Context, string, string) ([]gh.RepoCommit, bool, error) {
-	return f.commits, false, f.err
+	return f.commits, f.truncated, f.err
 }
 func (f *fakeRepo) BranchSHA(_ context.Context, b string) (string, error) {
 	return f.branches[b], f.err
@@ -53,6 +55,9 @@ func (f *fakeRepo) ReadFile(_ context.Context, path, ref string) (gh.File, bool,
 	return gh.File{SHA: "blob-" + path, Content: c}, ok, f.err
 }
 func (f *fakeRepo) WriteFile(_ context.Context, path, branch, msg, content, sha string) error {
+	if f.failWrite != nil {
+		return f.failWrite
+	}
 	f.files[branch+":"+path] = content
 	return f.err
 }
@@ -71,7 +76,12 @@ func (f *fakeRepo) UpdatePullRequest(_ context.Context, n int, title, body strin
 	f.updated = append(f.updated, n)
 	return gh.PullRequest{Number: n, Title: title, Body: body}, f.err
 }
-func (f *fakeRepo) TagExists(_ context.Context, tag string) (bool, error) { return f.tags[tag], f.err }
+func (f *fakeRepo) ReleaseByTag(_ context.Context, tag string) (*gh.ReleaseInfo, error) {
+	if f.tags[tag] {
+		return &gh.ReleaseInfo{Tag: tag}, f.err
+	}
+	return nil, f.err
+}
 func (f *fakeRepo) CreateRelease(_ context.Context, tag, target, name, notes string) (gh.ReleaseInfo, error) {
 	f.release = append(f.release, tag, target, notes)
 	f.tags[tag] = true
@@ -268,7 +278,7 @@ func TestReleasePR(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
-	if repo.branches["pitlane/release"] != "headsha" || len(repo.created) != 1 || len(repo.updated) != 0 {
+	if repo.branches["pitlane/release"] != "c10000000" || len(repo.created) != 1 || len(repo.updated) != 0 {
 		t.Fatalf("branches %v, created %d, updated %v", repo.branches, len(repo.created), repo.updated)
 	}
 	got := repo.files["pitlane/release:CHANGELOG.md"]
@@ -354,15 +364,6 @@ func TestReleasePRRefused(t *testing.T) {
 	}
 	repo.closed = nil
 
-	// The released branch is gone.
-	delete(repo.branches, "main")
-	if r := call(); r.code != http.StatusBadGateway {
-		t.Fatalf("%d %s", r.code, r.body)
-	}
-	if len(repo.created) != 0 {
-		t.Fatal("a pull request was opened")
-	}
-
 	// A latest release the template cannot read.
 	repo.latest = &gh.ReleaseInfo{Tag: "nightly"}
 	if r := call(); r.code != http.StatusConflict {
@@ -418,5 +419,104 @@ func TestReleasePublish(t *testing.T) {
 	repo.err = &gh.StatusError{Code: 422}
 	if w := send(h, "POST", pub, "", session("alice")); w.Code != http.StatusBadGateway {
 		t.Fatalf("%d", w.Code)
+	}
+}
+
+func TestReleaseConfigBranchPrefix(t *testing.T) {
+	t.Parallel()
+	_, _, h, id := releaseServer(t, newFakeRepo())
+	for _, bad := range []string{`{"releaseBranch":"main"}`, `{"releaseBranch":"develop"}`, `{"releaseBranch":"pitlane/"}`} {
+		if w := send(h, "PUT", "/api/releases/"+itoa(id)+"/config", bad, session("alice")); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d", bad, w.Code)
+		}
+	}
+	if w := send(h, "PUT", "/api/releases/"+itoa(id)+"/config", `{"releaseBranch":"pitlane/rel-2","sections":null,"bump":null}`, session("alice")); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"feat"`) {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+}
+
+func TestReleasePRTruncatedAndRestored(t *testing.T) {
+	t.Parallel()
+	repo := newFakeRepo()
+	repo.latest = &gh.ReleaseInfo{Tag: "v1.0.0"}
+	repo.commits = []gh.RepoCommit{commit("c1", "fix: a")}
+	repo.branches["pitlane/release"] = "oldsha"
+	_, _, h, id := releaseServer(t, repo)
+	pr := "/api/releases/" + itoa(id) + "/pr"
+
+	repo.truncated = true
+	if w := send(h, "POST", pr, "", session("alice")); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "500 commits") {
+		t.Fatalf("truncated: %d %s", w.Code, w.Body)
+	}
+	if repo.branches["pitlane/release"] != "oldsha" {
+		t.Fatal("the release branch was touched")
+	}
+	repo.truncated = false
+
+	// A write fails: the branch is put back, so an open pull request keeps its content.
+	repo.failWrite = &gh.StatusError{Code: 500}
+	if w := send(h, "POST", pr, "", session("alice")); w.Code != http.StatusBadGateway {
+		t.Fatalf("%d", w.Code)
+	}
+	if repo.branches["pitlane/release"] != "oldsha" {
+		t.Fatalf("branch not restored: %q", repo.branches["pitlane/release"])
+	}
+	// The branch is built on the newest commit the changelog was built from.
+	repo.failWrite = nil
+	if w := send(h, "POST", pr, "", session("alice")); w.Code != http.StatusOK || repo.branches["pitlane/release"] != "c10000000" {
+		t.Fatalf("%d %q", w.Code, repo.branches["pitlane/release"])
+	}
+}
+
+func TestReleasePublishChecks(t *testing.T) {
+	t.Parallel()
+	repo := newFakeRepo()
+	repo.latest = &gh.ReleaseInfo{Tag: "v1.5.2"}
+	_, _, h, id := releaseServer(t, repo)
+	pub := "/api/releases/" + itoa(id) + "/publish"
+	merged := func(v release.Version, base string) gh.PullRequest {
+		pr := gh.PullRequest{Number: 7, Body: release.PRBody(v, "## x\n\n* y\n"), MergedAt: time.Now(), MergeCommitSHA: "m"}
+		pr.Base.Ref = base
+		return pr
+	}
+
+	// Another tag than the one the page showed.
+	repo.closed = []gh.PullRequest{merged(release.Version{Major: 1, Minor: 6}, "main")}
+	if w := send(h, "POST", pub, `{"tag":"v9.9.9"}`, session("alice")); w.Code != http.StatusConflict || len(repo.release) != 0 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	// A pull request into another branch is not ours to publish.
+	repo.closed = []gh.PullRequest{merged(release.Version{Major: 1, Minor: 6}, "develop")}
+	if w := send(h, "POST", pub, "", session("alice")); w.Code != http.StatusConflict {
+		t.Fatalf("%d", w.Code)
+	}
+	// A version that was passed since (a newer release was made by hand).
+	repo.closed = []gh.PullRequest{merged(release.Version{Major: 1, Minor: 5, Patch: 2}, "main")}
+	if w := send(h, "POST", pub, "", session("alice")); w.Code != http.StatusConflict {
+		t.Fatalf("%d", w.Code)
+	}
+	// A body edited by a person: the notes between the markers survive.
+	pr := merged(release.Version{Major: 1, Minor: 6}, "main")
+	pr.Body = strings.Replace(pr.Body, "Merge this", "---\nMerge this", 1)
+	repo.closed = []gh.PullRequest{pr}
+	if w := send(h, "POST", pub, `{"tag":"v1.6.0"}`, session("alice")); w.Code != http.StatusOK {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if len(repo.release) != 3 || strings.TrimSpace(repo.release[2]) != "* y" {
+		t.Fatalf("%q", repo.release)
+	}
+}
+
+// A tag left by a failed publish, without release, can be published again.
+func TestReleasePublishTagWithoutRelease(t *testing.T) {
+	t.Parallel()
+	repo := newFakeRepo()
+	repo.latest = &gh.ReleaseInfo{Tag: "v1.5.2"}
+	_, _, h, id := releaseServer(t, repo)
+	pr := gh.PullRequest{Number: 7, Body: release.PRBody(release.Version{Major: 1, Minor: 6}, "## x\n\n* y\n"), MergedAt: time.Now(), MergeCommitSHA: "m"}
+	pr.Base.Ref = "main"
+	repo.closed = []gh.PullRequest{pr}
+	if w := send(h, "POST", "/api/releases/"+itoa(id)+"/publish", "", session("alice")); w.Code != http.StatusOK || len(repo.release) != 3 {
+		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 }

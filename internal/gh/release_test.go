@@ -206,11 +206,11 @@ func TestFiles(t *testing.T) {
 func TestPullRequestsAndReleases(t *testing.T) {
 	r := testRepo()
 	reqs := serveRoutes(t, map[string]http.HandlerFunc{
-		"GET /repos/acme/web/pulls":               reply(`[{"number":7,"title":"t","body":"b","html_url":"u","merged_at":"2026-01-01T00:00:00Z","merge_commit_sha":"m"},{"number":6,"merged_at":null}]`),
-		"POST /repos/acme/web/pulls":              reply(`{"number":8,"html_url":"u8"}`),
-		"PATCH /repos/acme/web/pulls/8":           reply(`{"number":8,"title":"new"}`),
-		"GET /repos/acme/web/git/ref/tags/v1.0.0": nil,
-		"POST /repos/acme/web/releases":           reply(`{"tag_name":"v1.0.0","html_url":"ru"}`),
+		"GET /repos/acme/web/pulls":                reply(`[{"number":7,"title":"t","body":"b","html_url":"u","merged_at":"2026-01-01T00:00:00Z","merge_commit_sha":"m"},{"number":6,"merged_at":null}]`),
+		"POST /repos/acme/web/pulls":               reply(`{"number":8,"html_url":"u8"}`),
+		"PATCH /repos/acme/web/pulls/8":            reply(`{"number":8,"title":"new"}`),
+		"GET /repos/acme/web/releases/tags/v1.0.0": reply(`{"tag_name":"v1.0.0","html_url":"ru"}`),
+		"POST /repos/acme/web/releases":            reply(`{"tag_name":"v1.0.0","html_url":"ru"}`),
 	})
 	prs, err := r.PullRequests(context.Background(), "pitlane/release", "closed")
 	if err != nil || len(prs) != 2 || prs[0].MergedAt.IsZero() || prs[0].MergeCommitSHA != "m" || !prs[1].MergedAt.IsZero() {
@@ -229,11 +229,12 @@ func TestPullRequestsAndReleases(t *testing.T) {
 	if pr, err := r.UpdatePullRequest(context.Background(), 8, "new", "b"); err != nil || pr.Title != "new" {
 		t.Fatal(pr, err)
 	}
-	if ok, err := r.TagExists(context.Background(), "v1.0.0"); err != nil || !ok {
-		t.Fatal(ok, err)
+	if rel, err := r.ReleaseByTag(context.Background(), "v1.0.0"); err != nil || rel == nil || rel.Tag != "v1.0.0" {
+		t.Fatal(rel, err)
 	}
-	if ok, err := r.TagExists(context.Background(), "v9.9.9"); err != nil || ok {
-		t.Fatal(ok, err)
+	// A tag without release, or no tag: nil.
+	if rel, err := r.ReleaseByTag(context.Background(), "v9.9.9"); err != nil || rel != nil {
+		t.Fatal(rel, err)
 	}
 	rel, err := r.CreateRelease(context.Background(), "v1.0.0", "m", "v1.0.0", "notes")
 	if err != nil || rel.URL != "ru" {

@@ -23,6 +23,8 @@ func TestParseCommit(t *testing.T) {
 		{msg: "feat:no space", typ: "feat", desc: "no space"},
 		{msg: "feat: a\r\n\r\nBREAKING CHANGE: b\r\n", typ: "feat", desc: "a", breaking: true, note: "b"},
 		{msg: "text mentioning BREAKING CHANGE: inline"},
+		// Footers inside a quote or a code block, or Release-As away from the footer block, are not read.
+		{msg: "fix: a\n\n> BREAKING CHANGE: quoted\n\n```\nBREAKING CHANGE: code\n```\n\nRelease-As: 9.0.0\n\nmore text", typ: "fix", desc: "a"},
 	} {
 		c := ParseCommit("abc1234def", "u", tc.msg)
 		ra := ""
@@ -51,7 +53,10 @@ func TestVersion(t *testing.T) {
 	if got, err := VersionFromTag("rel-{version}-x", "rel-4.5.6-x"); err != nil || got != (Version{4, 5, 6}) {
 		t.Fatal(got, err)
 	}
-	for _, tag := range []string{"v4.5.6", "rel-4.5.6", "rel--x", "x"} {
+	if _, err := VersionFromTag("{version}", "v1.2.3"); err == nil {
+		t.Error("a leading v is not part of an empty-prefix template")
+	}
+	for _, tag := range []string{"v4.5.6", "rel-4.5.6", "rel--x", "x", "rel-v4.5.6-x"} {
 		if _, err := VersionFromTag("rel-{version}-x", tag); err == nil {
 			t.Errorf("tag %q should not match", tag)
 		}
@@ -145,6 +150,11 @@ func TestChangelog(t *testing.T) {
 	if got := Changelog(e); !strings.HasPrefix(got, "## 1.6.0 (2026-12-08)\n") {
 		t.Fatalf("first release heading: %q", got)
 	}
+	// Links, HTML and mentions of a commit are neutralised.
+	e.Commits = []Commit{{Type: "fix", Description: "see [x](http://evil) <b>hi</b> @octocat", Scope: "a<b", SHA: "abc"}}
+	if got := Changelog(e); !strings.Contains(got, `\[x\]`) || strings.Contains(got, "<b>") || strings.Contains(got, "@octocat") || strings.Contains(got, "a<b") {
+		t.Fatalf("not escaped: %q", got)
+	}
 	// Markup in a commit stays on its line.
 	e.Commits = []Commit{{Type: "fix", Description: "a\n## b", SHA: "abc"}}
 	if got := Changelog(e); strings.Contains(got, "\n## b") {
@@ -173,6 +183,14 @@ func TestPRBody(t *testing.T) {
 	v, notes, ok := ParsePRBody(body)
 	if !ok || v != (Version{1, 6, 0}) || notes != "### Features\n\n* a" {
 		t.Fatalf("got %v %q %v", v, notes, ok)
+	}
+	// Text added around the notes does not disturb them, whatever it holds.
+	edited := strings.Replace(body, "Merge this", "---\n\nMerge this", 1)
+	if _, notes, ok := ParsePRBody(edited); !ok || notes != "### Features\n\n* a" {
+		t.Fatalf("edited: %q %v", notes, ok)
+	}
+	if _, _, ok := ParsePRBody(strings.ReplaceAll(body, notesStart, "")); ok {
+		t.Fatal("a body without notes markers must not be published")
 	}
 	if _, _, ok := ParsePRBody("hand written"); ok {
 		t.Fatal("a body without marker is not ours")
@@ -213,6 +231,9 @@ func TestValidate(t *testing.T) {
 		"tag dotdot":     func(c *Config) { c.TagTemplate = "a..b{version}" },
 		"branch":         func(c *Config) { c.Branch = "a b" },
 		"release branch": func(c *Config) { c.ReleaseBranch = "-x" },
+		"not ours":       func(c *Config) { c.ReleaseBranch = "main" },
+		"only prefix":    func(c *Config) { c.ReleaseBranch = BranchPrefix },
+		"workflow file":  func(c *Config) { c.ChangelogPath = ".github/workflows/x.yml" },
 		"same branch":    func(c *Config) { c.Branch = c.ReleaseBranch },
 		"abs path":       func(c *Config) { c.ChangelogPath = "/etc/passwd" },
 		"dotdot path":    func(c *Config) { c.ChangelogPath = "a/../b" },

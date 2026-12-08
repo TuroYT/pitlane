@@ -84,6 +84,9 @@ func Default() Config {
 	}
 }
 
+// BranchPrefix starts the name of every release branch.
+const BranchPrefix = "pitlane/"
+
 // Limits on what a configuration may hold.
 const (
 	maxSections = 30
@@ -144,8 +147,10 @@ func (c Config) Validate() (Config, error) {
 		return c, errors.New("invalid branch name")
 	}
 	c.ReleaseBranch = strings.TrimSpace(c.ReleaseBranch)
-	if !validRef(c.ReleaseBranch) {
-		return c, errors.New("invalid release branch name")
+	// Pitlane force-pushes this branch on every update: it must be one of its
+	// own, never a branch someone works on.
+	if !validRef(c.ReleaseBranch) || !strings.HasPrefix(c.ReleaseBranch, BranchPrefix) || len(c.ReleaseBranch) == len(BranchPrefix) {
+		return c, errors.New("invalid release branch name: it must start with " + BranchPrefix + ", Pitlane rewrites it on every update")
 	}
 	if c.ReleaseBranch == c.Branch {
 		return c, errors.New("the release branch must differ from the released branch")
@@ -204,6 +209,9 @@ func cleanPath(p string) (string, error) {
 	}
 	if len(p) > maxText || strings.HasPrefix(p, "/") || strings.HasSuffix(p, "/") || strings.Contains(p, "//") {
 		return "", errors.New("use a path relative to the repository root")
+	}
+	if strings.HasPrefix(strings.ToLower(p), ".github/") {
+		return "", errors.New("files under .github cannot be changed by Pitlane")
 	}
 	for _, seg := range strings.Split(p, "/") {
 		if seg == "." || seg == ".." || seg == ".git" || seg == "" {
