@@ -32,30 +32,37 @@ func Changelog(e Entry) string {
 	} else {
 		fmt.Fprintf(&b, "## %s (%s)\n", e.Version, e.Date.UTC().Format("2006-01-02"))
 	}
-	var breaking []string
-	for _, c := range e.Commits {
-		if c.Breaking {
-			breaking = append(breaking, "* "+scopePrefix(c)+escapeMD(oneLine(c.BreakingMsg)))
-		}
-	}
-	if len(breaking) > 0 {
-		b.WriteString("\n### ⚠ BREAKING CHANGES\n\n" + strings.Join(breaking, "\n") + "\n")
+	if lines := breakingLines(e.Commits); len(lines) > 0 {
+		b.WriteString("\n### ⚠ BREAKING CHANGES\n\n" + strings.Join(lines, "\n") + "\n")
 	}
 	for _, s := range e.Sections {
-		if s.Hidden {
-			continue
-		}
-		var lines []string
-		for _, c := range e.Commits {
-			if c.Type == s.Type {
-				lines = append(lines, "* "+commitLine(c, base))
-			}
-		}
-		if len(lines) > 0 {
+		if lines := sectionLines(e.Commits, s, base); !s.Hidden && len(lines) > 0 {
 			fmt.Fprintf(&b, "\n### %s\n\n%s\n", s.Title, strings.Join(lines, "\n"))
 		}
 	}
 	return b.String()
+}
+
+// breakingLines lists the breaking changes of the commits.
+func breakingLines(commits []Commit) []string {
+	var lines []string
+	for _, c := range commits {
+		if c.Breaking {
+			lines = append(lines, "* "+scopePrefix(c)+escapeMD(oneLine(c.BreakingMsg)))
+		}
+	}
+	return lines
+}
+
+// sectionLines lists the commits of the type of a section.
+func sectionLines(commits []Commit, s Section, base string) []string {
+	var lines []string
+	for _, c := range commits {
+		if c.Type == s.Type {
+			lines = append(lines, "* "+commitLine(c, base))
+		}
+	}
+	return lines
 }
 
 func scopePrefix(c Commit) string {

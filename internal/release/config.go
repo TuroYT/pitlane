@@ -97,65 +97,20 @@ const (
 // trimmed). Every value ends up in a Git ref, a file path, a pull request
 // title or a changelog, so each is checked.
 func (c Config) Validate() (Config, error) {
-	if len(c.Sections) > maxSections {
-		return c, fmt.Errorf("at most %d changelog sections", maxSections)
+	var err error
+	if c.Sections, err = cleanSections(c.Sections); err != nil {
+		return c, err
 	}
-	seen := map[string]bool{}
-	secs := make([]Section, 0, len(c.Sections))
-	for _, s := range c.Sections {
-		s.Type, s.Title = strings.ToLower(strings.TrimSpace(s.Type)), strings.TrimSpace(s.Title)
-		if !validType(s.Type) {
-			return c, fmt.Errorf("invalid commit type %q: use letters, digits, '-' and '_'", s.Type)
-		}
-		if seen[s.Type] {
-			return c, fmt.Errorf("the commit type %q has two sections", s.Type)
-		}
-		seen[s.Type] = true
-		if s.Title == "" || len(s.Title) > 60 || strings.ContainsAny(s.Title, "\r\n") {
-			return c, fmt.Errorf("invalid section title for %q: 1 to 60 characters on one line", s.Type)
-		}
-		secs = append(secs, s)
+	if c.Bump, err = cleanBump(c.Bump); err != nil {
+		return c, err
 	}
-	c.Sections = secs
-	bump := make(map[string]string, len(c.Bump))
-	for typ, lvl := range c.Bump {
-		typ = strings.ToLower(strings.TrimSpace(typ))
-		if !validType(typ) {
-			return c, fmt.Errorf("invalid commit type %q: use letters, digits, '-' and '_'", typ)
-		}
-		switch lvl {
-		case BumpNone, BumpPatch, BumpMinor, BumpMajor:
-		default:
-			return c, fmt.Errorf("invalid bump %q for %q: use none, patch, minor or major", lvl, typ)
-		}
-		if lvl != BumpNone {
-			bump[typ] = lvl
-		}
-	}
-	c.Bump = bump
-
 	c.InitialVersion = strings.TrimSpace(c.InitialVersion)
 	if _, err := ParseVersion(c.InitialVersion); err != nil {
 		return c, errors.New("invalid initial version: use MAJOR.MINOR.PATCH")
 	}
-	c.TagTemplate = strings.TrimSpace(c.TagTemplate)
-	if strings.Count(c.TagTemplate, "{version}") != 1 || !validRef(strings.ReplaceAll(c.TagTemplate, "{version}", "1.0.0")) {
-		return c, errors.New("invalid tag template: it needs exactly one {version} and only letters, digits and . _ - / characters")
+	if err := c.cleanRefs(); err != nil {
+		return c, err
 	}
-	c.Branch = strings.TrimSpace(c.Branch)
-	if c.Branch != "" && !validRef(c.Branch) {
-		return c, errors.New("invalid branch name")
-	}
-	c.ReleaseBranch = strings.TrimSpace(c.ReleaseBranch)
-	// Pitlane force-pushes this branch on every update: it must be one of its
-	// own, never a branch someone works on.
-	if !validRef(c.ReleaseBranch) || !strings.HasPrefix(c.ReleaseBranch, BranchPrefix) || len(c.ReleaseBranch) == len(BranchPrefix) {
-		return c, errors.New("invalid release branch name: it must start with " + BranchPrefix + ", Pitlane rewrites it on every update")
-	}
-	if c.ReleaseBranch == c.Branch {
-		return c, errors.New("the release branch must differ from the released branch")
-	}
-	var err error
 	if c.ChangelogPath, err = cleanPath(c.ChangelogPath); err != nil {
 		return c, fmt.Errorf("changelog path: %w", err)
 	}
@@ -170,6 +125,69 @@ func (c Config) Validate() (Config, error) {
 		return c, errors.New("invalid pull request title: 1 to 200 characters on one line")
 	}
 	return c, nil
+}
+
+const errBadType = "invalid commit type %q: use letters, digits, '-' and '_'"
+
+func cleanSections(in []Section) ([]Section, error) {
+	if len(in) > maxSections {
+		return nil, fmt.Errorf("at most %d changelog sections", maxSections)
+	}
+	seen := map[string]bool{}
+	out := make([]Section, 0, len(in))
+	for _, s := range in {
+		s.Type, s.Title = strings.ToLower(strings.TrimSpace(s.Type)), strings.TrimSpace(s.Title)
+		switch {
+		case !validType(s.Type):
+			return nil, fmt.Errorf(errBadType, s.Type)
+		case seen[s.Type]:
+			return nil, fmt.Errorf("the commit type %q has two sections", s.Type)
+		case s.Title == "" || len(s.Title) > 60 || strings.ContainsAny(s.Title, "\r\n"):
+			return nil, fmt.Errorf("invalid section title for %q: 1 to 60 characters on one line", s.Type)
+		}
+		seen[s.Type] = true
+		out = append(out, s)
+	}
+	return out, nil
+}
+
+func cleanBump(in map[string]string) (map[string]string, error) {
+	out := make(map[string]string, len(in))
+	for typ, lvl := range in {
+		typ = strings.ToLower(strings.TrimSpace(typ))
+		if !validType(typ) {
+			return nil, fmt.Errorf(errBadType, typ)
+		}
+		if _, ok := bumpRank[lvl]; !ok {
+			return nil, fmt.Errorf("invalid bump %q for %q: use none, patch, minor or major", lvl, typ)
+		}
+		if lvl != BumpNone {
+			out[typ] = lvl
+		}
+	}
+	return out, nil
+}
+
+// cleanRefs checks the tag template and the two branches.
+func (c *Config) cleanRefs() error {
+	c.TagTemplate = strings.TrimSpace(c.TagTemplate)
+	if strings.Count(c.TagTemplate, "{version}") != 1 || !validRef(strings.ReplaceAll(c.TagTemplate, "{version}", "1.0.0")) {
+		return errors.New("invalid tag template: it needs exactly one {version} and only letters, digits and . _ - / characters")
+	}
+	c.Branch = strings.TrimSpace(c.Branch)
+	if c.Branch != "" && !validRef(c.Branch) {
+		return errors.New("invalid branch name")
+	}
+	// Pitlane force-pushes this branch on every update: it must be one of its
+	// own, never a branch someone works on.
+	c.ReleaseBranch = strings.TrimSpace(c.ReleaseBranch)
+	if !validRef(c.ReleaseBranch) || !strings.HasPrefix(c.ReleaseBranch, BranchPrefix) || len(c.ReleaseBranch) == len(BranchPrefix) {
+		return errors.New("invalid release branch name: it must start with " + BranchPrefix + ", Pitlane rewrites it on every update")
+	}
+	if c.ReleaseBranch == c.Branch {
+		return errors.New("the release branch must differ from the released branch")
+	}
+	return nil
 }
 
 func validType(s string) bool {

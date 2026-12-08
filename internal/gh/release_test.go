@@ -229,6 +229,11 @@ func TestPullRequestsAndReleases(t *testing.T) {
 	if pr, err := r.UpdatePullRequest(context.Background(), 8, "new", "b"); err != nil || pr.Title != "new" {
 		t.Fatal(pr, err)
 	}
+	checkReleases(t, r, reqs)
+}
+
+func checkReleases(t *testing.T, r Repository, reqs *[]recorded) {
+	t.Helper()
 	if rel, err := r.ReleaseByTag(context.Background(), "v1.0.0"); err != nil || rel == nil || rel.Tag != "v1.0.0" {
 		t.Fatal(rel, err)
 	}

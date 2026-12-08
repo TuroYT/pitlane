@@ -154,7 +154,7 @@ const gitHubDoc = 'https://github.com/TuroYT/pitlane/blob/main/docs/releases.md'
       </p>
     </div>
     <p v-if="error" class="alert error" role="alert">{{ error }}</p>
-    <p v-if="notice" class="alert info" role="status">{{ notice }}</p>
+    <output v-if="notice" class="alert info">{{ notice }}</output>
 
     <p v-if="!repos.length" class="muted">No repository uses Pitlane yet. Enable one in Repositories first.</p>
     <template v-else>
@@ -165,7 +165,7 @@ const gitHubDoc = 'https://github.com/TuroYT/pitlane/blob/main/docs/releases.md'
         </select>
       </label>
 
-      <p v-if="loading && !view" class="muted" role="status">Reading {{ targetName(repos.find((t) => t.id === selected) ?? repos[0]) }} on GitHub…</p>
+      <output v-if="loading && !view" class="muted">Reading {{ targetName(repos.find((t) => t.id === selected) ?? repos[0]) }} on GitHub…</output>
 
       <template v-if="view">
         <p v-if="view.problem" class="alert error" role="alert">{{ view.problem }}</p>
@@ -255,7 +255,7 @@ const gitHubDoc = 'https://github.com/TuroYT/pitlane/blob/main/docs/releases.md'
           <h2>Configuration</h2>
           <p class="muted small">Saved per repository. Nothing is written to the repository: the rules live in Pitlane.</p>
           <p v-if="formError" class="alert error" role="alert">{{ formError }}</p>
-          <p v-if="formNotice" class="alert info" role="status">{{ formNotice }}</p>
+          <output v-if="formNotice" class="alert info">{{ formNotice }}</output>
           <div class="grid2">
             <label>Tag template<input v-model="form.tagTemplate" required /><small>Must hold {version}, e.g. v{version}.</small></label>
             <label>First version<input v-model="form.initialVersion" required /><small>Used when the repository has no release.</small></label>
@@ -297,6 +297,7 @@ const gitHubDoc = 'https://github.com/TuroYT/pitlane/blob/main/docs/releases.md'
 
 <style scoped>
 .repo-pick { max-width: 360px; }
+output { display: block; }
 .rel-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; }
 .wide { width: 9em; }
 </style>

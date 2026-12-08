@@ -15,6 +15,10 @@ import (
 	"github.com/TuroYT/pitlane/internal/store"
 )
 
+// errReleaseToken is the message of a request for which no GitHub token could
+// be had.
+const errReleaseToken = "cannot get a GitHub token for "
+
 // releaseTimeout bounds the GitHub calls of one Releases request.
 const releaseTimeout = 90 * time.Second
 
@@ -220,16 +224,9 @@ func (s *Server) releaseState(ctx context.Context, t store.Target, repo releaseR
 // releasePRs finds the open release pull request and a merged one whose
 // release is not published yet.
 func (s *Server) releasePRs(ctx context.Context, repo releaseRepo, cfg release.Config, branch string, cur *release.Version) (*releasePR, *releasePublish, error) {
-	var open *releasePR
-	prs, err := repo.PullRequests(ctx, cfg.ReleaseBranch, "open")
+	open, err := openReleasePR(ctx, repo, cfg)
 	if err != nil {
 		return nil, nil, err
-	}
-	if len(prs) > 0 {
-		open = &releasePR{Number: prs[0].Number, Title: prs[0].Title, URL: prs[0].URL}
-		if ver, _, ok := release.ParsePRBody(prs[0].Body); ok {
-			open.Version = ver.String()
-		}
 	}
 	closed, err := repo.PullRequests(ctx, cfg.ReleaseBranch, "closed")
 	if err != nil {
@@ -243,20 +240,39 @@ func (s *Server) releasePRs(ctx context.Context, repo releaseRepo, cfg release.C
 		if !ok {
 			continue
 		}
-		// Only the most recent merged release pull request can be pending,
-		// and not once its version was passed or its release published (a tag
-		// without release, left by a failed publish, still is pending).
-		if cur != nil && !cur.Less(ver) {
-			return open, nil, nil
-		}
-		tag := release.Tag(cfg.TagTemplate, ver)
-		published, err := repo.ReleaseByTag(ctx, tag)
-		if err != nil || published != nil {
-			return open, nil, err
-		}
-		return open, &releasePublish{Version: ver.String(), Tag: tag, PR: pr.Number, PRURL: pr.URL, notes: notes, target: pr.MergeCommitSHA}, nil
+		// Only the most recent merged release pull request can be pending.
+		pub, err := pendingPublish(ctx, repo, cfg, cur, pr, ver, notes)
+		return open, pub, err
 	}
 	return open, nil, nil
+}
+
+// openReleasePR returns the open release pull request, nil when there is none.
+func openReleasePR(ctx context.Context, repo releaseRepo, cfg release.Config) (*releasePR, error) {
+	prs, err := repo.PullRequests(ctx, cfg.ReleaseBranch, "open")
+	if err != nil || len(prs) == 0 {
+		return nil, err
+	}
+	open := &releasePR{Number: prs[0].Number, Title: prs[0].Title, URL: prs[0].URL}
+	if ver, _, ok := release.ParsePRBody(prs[0].Body); ok {
+		open.Version = ver.String()
+	}
+	return open, nil
+}
+
+// pendingPublish says whether the merged release pull request still waits to
+// be published: not once its version was passed or its release published (a
+// tag without release, left by a failed publish, still is pending).
+func pendingPublish(ctx context.Context, repo releaseRepo, cfg release.Config, cur *release.Version, pr gh.PullRequest, ver release.Version, notes string) (*releasePublish, error) {
+	if cur != nil && !cur.Less(ver) {
+		return nil, nil
+	}
+	tag := release.Tag(cfg.TagTemplate, ver)
+	published, err := repo.ReleaseByTag(ctx, tag)
+	if err != nil || published != nil {
+		return nil, err
+	}
+	return &releasePublish{Version: ver.String(), Tag: tag, PR: pr.Number, PRURL: pr.URL, notes: notes, target: pr.MergeCommitSHA}, nil
 }
 
 // releaseFailure answers a failed GitHub call of the Releases tab.
@@ -282,7 +298,7 @@ func (s *Server) handleRelease(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	repo, err := s.repoClient(ctx, t)
 	if err != nil {
-		s.internalErr(w, r, http.StatusBadGateway, "github_token", "cannot get a GitHub token for "+t.FullName(), err)
+		s.internalErr(w, r, http.StatusBadGateway, "github_token", errReleaseToken+t.FullName(), err)
 		return
 	}
 	v, err := s.releaseState(ctx, t, repo)
@@ -342,7 +358,7 @@ func (s *Server) handleReleasePR(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	repo, err := s.repoClient(ctx, t)
 	if err != nil {
-		s.internalErr(w, r, http.StatusBadGateway, "github_token", "cannot get a GitHub token for "+t.FullName(), err)
+		s.internalErr(w, r, http.StatusBadGateway, "github_token", errReleaseToken+t.FullName(), err)
 		return
 	}
 	v, err := s.releaseState(ctx, t, repo)
@@ -448,7 +464,7 @@ func (s *Server) handleReleasePublish(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	repo, err := s.repoClient(ctx, t)
 	if err != nil {
-		s.internalErr(w, r, http.StatusBadGateway, "github_token", "cannot get a GitHub token for "+t.FullName(), err)
+		s.internalErr(w, r, http.StatusBadGateway, "github_token", errReleaseToken+t.FullName(), err)
 		return
 	}
 	var body struct {

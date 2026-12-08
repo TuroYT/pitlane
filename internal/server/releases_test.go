@@ -146,6 +146,14 @@ func TestReleaseView(t *testing.T) {
 	if v.Branch != "main" || v.PR != nil || v.Publish != nil || v.Problem != "" {
 		t.Fatalf("%+v", v)
 	}
+}
+
+func TestReleaseViewOtherStates(t *testing.T) {
+	t.Parallel()
+	repo := newFakeRepo()
+	repo.latest = &gh.ReleaseInfo{Tag: "v1.5.2"}
+	_, _, h, id := releaseServer(t, repo)
+	path := "/api/releases/" + itoa(id)
 
 	// Nothing to release.
 	repo.commits = []gh.RepoCommit{commit("c2", "chore: noise")}
@@ -295,7 +303,13 @@ func TestReleasePR(t *testing.T) {
 		t.Fatalf("%+v", v.PR)
 	}
 
-	// With the pull request open, a new run updates it instead of opening another.
+	releasePRUpdate(t, repo, st, h, id)
+}
+
+// With the pull request open, a new run updates it instead of opening another.
+func releasePRUpdate(t *testing.T, repo *fakeRepo, st *store.Store, h http.Handler, id int64) {
+	t.Helper()
+	pr := "/api/releases/" + itoa(id) + "/pr"
 	repo.open = []gh.PullRequest{{Number: 7, Title: "t", Body: repo.created[0].Body}}
 	repo.commits = append([]gh.RepoCommit{commit("c2", "feat!: breaking")}, repo.commits...)
 	if w := send(h, "POST", pr, "", session("alice")); w.Code != http.StatusOK {
