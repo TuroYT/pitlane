@@ -13,6 +13,10 @@
   <a href="https://turoyt.github.io/pitlane/">Docs</a>
 </p>
 
+<p align="center">
+  <a href="https://github.com/jonico/awesome-runners"><img src="https://img.shields.io/badge/listed%20on-awesome--runners-blue.svg" alt="Listed on awesome-runners"></a>
+</p>
+
 **Pitlane gives every GitHub Actions job a fresh runner on your own Docker host,
 and keeps Docker layers, package caches and toolchains on disk so the next job
 starts warm.**
