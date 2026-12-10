@@ -35,9 +35,21 @@ runs:
 
     # Keyed on go.mod and go.sum: a pull request restores the cache saved on
     # main; after a dependency update the previous one is restored, then
-    # saved under the new key.
-    - if: inputs.go == 'true'
+    # saved under the new key. Only main saves: an entry saved on a pull
+    # request branch is seen by that branch alone, and saving a 1 GB cache
+    # took long enough on the Pitlane runners to push jobs past their timeout.
+    - if: inputs.go == 'true' && github.ref == 'refs/heads/main'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ steps.go-env.outputs.gocache }}
+          ${{ steps.go-env.outputs.gomodcache }}
+          ~/.cache/golangci-lint
+        key: go-${{ runner.os }}-${{ runner.arch }}-${{ inputs.go-cache }}-${{ hashFiles('go.mod', 'go.sum') }}
+        restore-keys: go-${{ runner.os }}-${{ runner.arch }}-${{ inputs.go-cache }}-
+
+    - if: inputs.go == 'true' && github.ref != 'refs/heads/main'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           ${{ steps.go-env.outputs.gocache }}
@@ -70,8 +82,15 @@ runs:
       working-directory: ${{ inputs.node-package }}
       run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
 
-    - if: inputs.node-package != ''
+    # Only main saves, as for Go.
+    - if: inputs.node-package != '' && github.ref == 'refs/heads/main'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.pnpm-store.outputs.path }}
+        key: pnpm-store-${{ runner.os }}-${{ runner.arch }}-${{ inputs.node-package }}-${{ hashFiles(format('{0}/pnpm-lock.yaml', inputs.node-package)) }}
+
+    - if: inputs.node-package != '' && github.ref != 'refs/heads/main'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.pnpm-store.outputs.path }}
         key: pnpm-store-${{ runner.os }}-${{ runner.arch }}-${{ inputs.node-package }}-${{ hashFiles(format('{0}/pnpm-lock.yaml', inputs.node-package)) }}
