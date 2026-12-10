@@ -58,6 +58,7 @@ const allNav: { to: string; label: string; short?: string; icon: string; role?: 
   { to: '/', label: 'Dashboard', icon: 'dashboard' },
   { to: '/targets', label: 'Repositories', icon: 'repo' },
   { to: '/jobs', label: 'Jobs', icon: 'jobs' },
+  { to: '/releases', label: 'Releases', icon: 'tag' },
   { to: '/settings', label: 'Settings', icon: 'settings', role: 'operator' },
   { to: '/users', label: 'Users', icon: 'users', role: 'admin' },
   { to: '/audit', label: 'Audit log', short: 'Audit', icon: 'audit', role: 'admin' },

@@ -103,6 +103,7 @@ func TestAuthorizationMatrix(t *testing.T) {
 		{"GET", "/api/runners/pitlane-a/job-log", vw},
 		{"GET", "/api/runners/pitlane-a/github", vw},
 		{"GET", "/api/compare", vw},
+		{"GET", "/api/releases/1", vw},
 
 		{"PATCH", "/api/targets/1", op}, // operators: enabled only (TestOperatorTargetChanges)
 		{"GET", "/api/updates", op},
@@ -123,6 +124,9 @@ func TestAuthorizationMatrix(t *testing.T) {
 		{"POST", "/api/access-rules", ad},
 		{"DELETE", "/api/access-rules/1", ad},
 		{"GET", "/api/audit", ad},
+		{"PUT", "/api/releases/1/config", ad},
+		{"POST", "/api/releases/1/pr", ad},
+		{"POST", "/api/releases/1/publish", ad},
 	}
 	who := []struct {
 		name string

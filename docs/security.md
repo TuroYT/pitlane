@@ -195,7 +195,14 @@ headers; if it sets one of the above, make sure it does not contradict Pitlane's
   fails grants nothing. Sessions granted by a rule last 12 hours, so leaving the
   organization or team on GitHub removes access within that time; removing the
   rule in Pitlane removes it at once.
-- Admin actions (targets, settings, users, rules, updates) are recorded in an
+- The [Releases tab](releases.md) gives the GitHub App write access to
+  **Contents** and **Pull requests** of the repositories it is installed on (see
+  [Permissions](releases.md#permissions)). Pitlane writes only on its own release
+  branch (`pitlane/release` by default, rebuilt each time), opens pull requests
+  and creates tags and releases on an admin's request; it never merges or pushes
+  to the released branch. Take the two permissions off the App to remove all of
+  it. Anyone who can read a repository's jobs can read its commit messages in the tab.
+- Admin actions (targets, settings, users, rules, releases, updates) are recorded in an
   audit log (who, what, when; never secret values), kept as long as the job
   history.
 - When a request fails on Pitlane's side (database, GitHub API), the API

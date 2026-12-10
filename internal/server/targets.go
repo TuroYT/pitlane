@@ -493,6 +493,9 @@ func (s *Server) handleDeleteTarget(w http.ResponseWriter, r *http.Request) {
 		s.internalErr(w, r, http.StatusInternalServerError, "target_delete", "cannot delete the target", err)
 		return
 	}
+	if err := s.store.Set(releaseConfigKey(t), ""); err != nil { // an unset configuration reads as the default
+		s.log.Warn("clear the release configuration", "target", t.FullName(), "error", err)
+	}
 	s.audit(r, "target.delete", t.FullName(), "")
 	s.mgr.Sync()
 	writeJSON(w, map[string]bool{"ok": true})

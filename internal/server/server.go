@@ -51,6 +51,10 @@ type Server struct {
 	compare compareCache // GET /api/compare
 	jobIDs  jobIDCache   // runner job -> GitHub job ID (see handleGitHubJob)
 
+	// releaseLocks serializes, per target, the changes the Releases tab makes
+	// (see releaseLock).
+	releaseLocks sync.Map
+
 	// mu guards setupToken and states.
 	mu         sync.Mutex
 	setupToken string
@@ -68,6 +72,8 @@ type Server struct {
 	// jobHistory replaces recentJobs (a repository's recent jobs on GitHub)
 	// in tests.
 	jobHistory func(ctx context.Context, t store.Target) ([]gh.JobRun, error)
+	// releaseRepo replaces the GitHub client of the Releases tab in tests.
+	releaseRepo func(ctx context.Context, t store.Target) (releaseRepo, error)
 }
 
 // New creates the server. web is the built UI (may be nil).
