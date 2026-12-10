@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.6.0](https://github.com/TuroYT/pitlane/compare/v1.5.2...v1.6.0) (2026-12-10)
+
+
+### Features
+
+* **releases:** add a Releases tab (versions, changelog, release pull request) ([#122](https://github.com/TuroYT/pitlane/issues/122)) ([61d8c1d](https://github.com/TuroYT/pitlane/commit/61d8c1d3b3b504e7152a419f8a3ffa11245163d9))
+
+
+### Bug Fixes
+
+* **store:** make migrations safe for databases upgraded from v1.4 ([#124](https://github.com/TuroYT/pitlane/issues/124)) ([8cf1160](https://github.com/TuroYT/pitlane/commit/8cf11604c3a74b456524d58dbc1f8ff462f14f3d)), closes [#123](https://github.com/TuroYT/pitlane/issues/123)
+
 ## [1.5.2](https://github.com/TuroYT/pitlane/compare/v1.5.1...v1.5.2) (2026-12-08)
 
 
