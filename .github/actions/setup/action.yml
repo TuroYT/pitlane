@@ -58,8 +58,23 @@ runs:
       with:
         node-version: 26
         package-manager-cache: false
-        cache: pnpm
-        cache-dependency-path: ${{ inputs.node-package }}/pnpm-lock.yaml
+
+    # The pnpm store, cached by hand rather than with setup-node's `cache:
+    # pnpm`: the entry that one saved had grown to 1.7 GB (a clean store for
+    # web is about 160 MB) and took 7 minutes to restore, enough to push jobs
+    # past their timeout. No restore-keys, so an older, larger store is never
+    # restored and saved again under a new key.
+    - if: inputs.node-package != ''
+      id: pnpm-store
+      shell: bash
+      working-directory: ${{ inputs.node-package }}
+      run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+    - if: inputs.node-package != ''
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.pnpm-store.outputs.path }}
+        key: pnpm-store-${{ runner.os }}-${{ runner.arch }}-${{ inputs.node-package }}-${{ hashFiles(format('{0}/pnpm-lock.yaml', inputs.node-package)) }}
 
     - if: inputs.node-package != ''
       name: pnpm install
