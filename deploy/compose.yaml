@@ -5,7 +5,7 @@
 #      if the data directory is not writable, it is in docker compose logs pitlane)
 services:
   pitlane:
-    image: ghcr.io/turoyt/pitlane:v1.5.2@sha256:4a74da06c6dab25d6dfb3ee3e9ffc0f0e049491c0c15bf357170c58fadcd8809
+    image: ghcr.io/turoyt/pitlane:v1.6.0@sha256:53c0e36a344edf64e1c4a29dc048444022565dbac0ab2a44f776bcd2726173dc
     restart: unless-stopped
     ports:
       - "8080:8080"
