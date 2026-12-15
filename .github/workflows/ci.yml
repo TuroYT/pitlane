@@ -53,6 +53,7 @@ jobs:
               - .github/workflows/ci.yml
               - .github/actions/**
               - .github/scripts/**
+              - sonar-project.properties
             go:
               - *ci
               - "**/*.go"
@@ -91,11 +92,13 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   go-lint:
-    name: Go / lint
+    # govulncheck runs here rather than in a job of its own: one runner slot
+    # and one Go setup fewer on every pull request.
+    name: Go / lint, vulnerabilities
     needs: changes
     if: needs.changes.outputs.go == 'true'
     runs-on: ${{ needs.changes.outputs.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -128,6 +131,12 @@ jobs:
         # Text output is annotated by setup-go's problem matcher; the JSON
         # report feeds the job summary.
         run: make golangci-lint GOLANGCI_LINT_ARGS="--output.text.path=stdout --output.json.path=golangci.json"
+      # Fails when the code calls a vulnerable function (see docs/ci.md for the
+      # advisories known not to apply, and for the weekly scan of main).
+      - id: vuln
+        name: govulncheck
+        if: ${{ !cancelled() }}
+        run: make vuln-go
       - name: Summary
         if: always()
         env:
@@ -135,6 +144,7 @@ jobs:
           VET: ${{ steps.vet.outcome }}
           TIDY: ${{ steps.tidy.outcome }}
           GOLANGCI: ${{ steps.golangci.outcome }}
+          VULN: ${{ steps.vuln.outcome }}
         run: |
           icon() { case "$1" in success) echo "✅";; failure) echo "❌";; skipped) echo "⏭️";; *) echo "❔ $1";; esac; }
           {
@@ -146,6 +156,7 @@ jobs:
             echo "| $(icon "$VET") | go vet |"
             echo "| $(icon "$TIDY") | go mod tidy |"
             echo "| $(icon "$GOLANGCI") | golangci-lint (\`.golangci.yml\`) |"
+            echo "| $(icon "$VULN") | govulncheck |"
             if [ -s golangci.json ]; then
               n=$(jq '.Issues | length' golangci.json)
               echo
@@ -180,6 +191,14 @@ jobs:
       - name: Report
         if: ${{ !cancelled() }}
         run: .github/scripts/go-test-report.sh go-test.json coverage.out
+      # For the SonarQube job below, so that the race tests run once.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-coverage
+          path: coverage.out
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true # a re-run of the job uploads it again
 
   go-build:
     name: Go / build
@@ -209,27 +228,10 @@ jobs:
             echo "\`bin/pitlane\` $(./bin/pitlane --version 2>/dev/null || true): $(du -h bin/pitlane | cut -f1), linux/$(go env GOARCH), UI embedded"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  go-vuln:
-    name: Go / vulnerabilities
-    needs: changes
-    if: needs.changes.outputs.go == 'true'
-    runs-on: ${{ needs.changes.outputs.runner }}
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-        with:
-          go: true
-          go-cache: vuln
-      # Fails when the code calls a vulnerable function (see docs/ci.md for the
-      # advisories known not to apply, and for the weekly scan of main).
-      - name: govulncheck
-        run: make vuln-go
-
   web:
-    name: Web / build, lint, test
+    # pnpm audit runs here rather than in a job of its own: it reads the
+    # lockfile only, and this job has Node.js and pnpm set up already.
+    name: Web / build, lint, test, audit
     needs: changes
     if: needs.changes.outputs.web == 'true'
     runs-on: ${{ needs.changes.outputs.runner }}
@@ -258,12 +260,19 @@ jobs:
         name: Vitest
         if: ${{ !cancelled() }}
         run: pnpm exec vitest run --reporter=default --reporter=github-actions
+      # The dependencies that end up in the binary, not the build tooling.
+      - id: audit
+        name: pnpm audit
+        if: ${{ !cancelled() }}
+        working-directory: .
+        run: make vuln-web
       - name: Summary
         if: always()
         env:
           BUILD: ${{ steps.build.outcome }}
           LINT: ${{ steps.lint.outcome }}
           TEST: ${{ steps.test.outcome }}
+          AUDIT: ${{ steps.audit.outcome }}
         run: |
           icon() { case "$1" in success) echo "✅";; failure) echo "❌";; skipped) echo "⏭️";; *) echo "❔ $1";; esac; }
           {
@@ -274,28 +283,42 @@ jobs:
             echo "| $(icon "$BUILD") | vue-tsc and vite build |"
             echo "| $(icon "$LINT") | ESLint (no warnings allowed) |"
             echo "| $(icon "$TEST") | Vitest (details below) |"
+            echo "| $(icon "$AUDIT") | pnpm audit (runtime dependencies) |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  web-audit:
-    name: Web / audit
-    needs: changes
-    if: needs.changes.outputs.web == 'true'
+  sonar:
+    # Static analysis on SonarQube (https://sonar.sheephost.fr), with the Go
+    # coverage of "Go / test (race)" instead of a second run of the tests.
+    # Needs the secrets SONAR_TOKEN and SONAR_HOST_URL, which GitHub does not
+    # give to a pull request from a fork. It waits for the quality gate and
+    # fails with it, but stays out of "all green".
+    name: SonarQube
+    needs: [changes, go-test]
+    if: >-
+      always() && needs.changes.result == 'success'
+      && (needs.go-test.result == 'success' || needs.go-test.result == 'skipped')
+      && (needs.changes.outputs.go == 'true' || needs.changes.outputs.web == 'true')
+      && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)
     runs-on: ${{ needs.changes.outputs.runner }}
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # pnpm audit reads the lockfile alone: no store to restore, nothing to
-      # install. Restoring the store took past the 5-minute limit on a
-      # loaded runner.
-      - uses: ./.github/actions/setup
+          fetch-depth: 0 # blame data and the new code period need the history
+      # The toolchain only, for the Go analyser: nothing is compiled here.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          node-package: web
-          node-install: "false"
-      # The dependencies that end up in the binary, not the build tooling.
-      - name: pnpm audit
-        run: make vuln-web
+          go-version-file: go.mod
+          cache: false
+      - if: needs.go-test.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: go-coverage
+      - uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
 
   docs:
     name: Docs / build
@@ -324,7 +347,7 @@ jobs:
     # The one check to require in branch protection: it reports on every run,
     # and fails if a job failed or was cancelled (skipped jobs are fine).
     name: all green
-    needs: [changes, go-lint, go-test, go-build, go-vuln, web, web-audit, docs]
+    needs: [changes, go-lint, go-test, go-build, web, docs]
     if: always()
     runs-on: ${{ needs.changes.outputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 5

@@ -55,7 +55,7 @@ golangci-lint: ## Run golangci-lint only (extra flags in GOLANGCI_LINT_ARGS)
 test-race: ## What CI's "Go / test (race)" runs: race detector and coverage
 	$(GOTESTSUM) $(GOTESTSUM_ARGS) -- -race -covermode=atomic -coverprofile=coverage.out ./...
 
-vuln: vuln-go vuln-web ## Scan for known vulnerabilities: what CI's "Go / vulnerabilities" and "Web / audit" run
+vuln: vuln-go vuln-web ## Scan for known vulnerabilities: what CI's lint and web jobs run
 
 vuln-go: ## govulncheck on the Go code and its dependencies (known false positives: .github/scripts/govulncheck-ignore.txt)
 	.github/scripts/govulncheck.sh $(GOVULNCHECK)
