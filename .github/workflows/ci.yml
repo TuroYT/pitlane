@@ -286,9 +286,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # pnpm audit reads the lockfile alone: no store to restore, nothing to
+      # install. Restoring the store took past the 5-minute limit on a
+      # loaded runner.
       - uses: ./.github/actions/setup
         with:
           node-package: web
+          node-install: "false"
       # The dependencies that end up in the binary, not the build tooling.
       - name: pnpm audit
         run: make vuln-web
