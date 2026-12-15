@@ -558,6 +558,95 @@ func TestPruneJobsKeepsRecentJobsWithoutQueueTime(t *testing.T) {
 	}
 }
 
+// A job whose JobCompleted message never came is closed as lost once it is
+// past its time limit (plus an hour) if it started, past GitHub's 24 h wait
+// if it never did. Each limit is tested a second on either side.
+func TestCloseLostJobs(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	limited, err := s.CreateTarget(Target{Kind: "repo", Owner: "acme", Repo: "limited", MaxJobMinutes: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlimited, err := s.CreateTarget(Target{Kind: "repo", Owner: "acme", Repo: "unlimited"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE targets SET max_job_minutes = 0 WHERE id = ?`, unlimited.ID); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(2_000_000_000, 0)
+	at := func(d time.Duration) int64 { return now.Add(-d).Unix() }
+	hour, day := time.Hour, 24*time.Hour
+	const gone = 999 // a deleted target: GitHub's 5-day limit applies
+	jobs := []Job{
+		{JobID: "limited-over", TargetID: limited.ID, StartedAt: at(2*hour + time.Second)},
+		{JobID: "limited-edge", TargetID: limited.ID, StartedAt: at(2 * hour)},
+		{JobID: "unlimited-over", TargetID: unlimited.ID, StartedAt: at(5*day + hour + time.Second)},
+		{JobID: "unlimited-under", TargetID: unlimited.ID, StartedAt: at(5*day + hour - time.Second)},
+		{JobID: "gone-over", TargetID: gone, StartedAt: at(5*day + hour + time.Second)},
+		{JobID: "queued-over", TargetID: limited.ID, QueuedAt: at(day + hour + time.Second)},
+		{JobID: "queued-edge", TargetID: limited.ID, QueuedAt: at(day + hour)},
+		{JobID: "finished", TargetID: limited.ID, StartedAt: at(10 * day), FinishedAt: at(9 * day), Result: "succeeded"},
+		{JobID: "no-dates", TargetID: limited.ID},
+	}
+	for _, j := range jobs {
+		j.Slot = -1
+		if err := s.UpsertJob(j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := s.CloseLostJobs(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 4 {
+		t.Fatalf("closed %d jobs, want 4", n)
+	}
+	got := map[string]Job{}
+	page, _, err := s.JobsPage(context.Background(), JobFilter{}, 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, j := range page {
+		got[j.JobID] = j
+	}
+	want := map[string][2]any{ // result, finished_at
+		"limited-over":    {ResultLost, got["limited-over"].StartedAt + int64((2 * hour).Seconds())},
+		"unlimited-over":  {ResultLost, got["unlimited-over"].StartedAt + int64((5*day + hour).Seconds())},
+		"gone-over":       {ResultLost, got["gone-over"].StartedAt + int64((5*day + hour).Seconds())},
+		"queued-over":     {ResultLost, got["queued-over"].QueuedAt + int64((day + hour).Seconds())},
+		"limited-edge":    {"", int64(0)},
+		"unlimited-under": {"", int64(0)},
+		"queued-edge":     {"", int64(0)},
+		"finished":        {"succeeded", at(9 * day)},
+		"no-dates":        {"", int64(0)},
+	}
+	for id, w := range want {
+		j := got[id]
+		if j.Result != w[0] || j.FinishedAt != w[1] {
+			t.Errorf("%s: result %q finished_at %d, want %q %d", id, j.Result, j.FinishedAt, w[0], w[1])
+		}
+	}
+	if n, err := s.CloseLostJobs(now); err != nil || n != 0 {
+		t.Fatalf("second pass closed %d (err %v), want 0", n, err)
+	}
+	// A JobCompleted message that comes after all still wins.
+	late := now.Unix()
+	if err := s.UpsertJob(Job{JobID: "limited-over", Slot: -1, FinishedAt: late, Result: "failed"}); err != nil {
+		t.Fatal(err)
+	}
+	page, _, _ = s.JobsPage(context.Background(), JobFilter{}, 50, 0)
+	for _, j := range page {
+		if j.JobID == "limited-over" && (j.Result != "failed" || j.FinishedAt != late) {
+			t.Fatalf("late completion: result %q finished_at %d", j.Result, j.FinishedAt)
+		}
+	}
+}
+
 func TestUpsertJobKeepsEarliestQueueTime(t *testing.T) {
 	s, err := Open(t.TempDir())
 	if err != nil {

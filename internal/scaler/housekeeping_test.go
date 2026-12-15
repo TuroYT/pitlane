@@ -52,6 +52,9 @@ func TestHousekeeping(t *testing.T) {
 	}
 	if len(jobs) != 1 || jobs[0].JobID != "recent" {
 		t.Errorf("jobs kept: %+v", jobs)
+	} else if jobs[0].Result != store.ResultLost {
+		// Queued 6 days ago and never started: past GitHub's 24 h wait.
+		t.Errorf("recent job not closed as lost: %+v", jobs[0])
 	}
 	audit, _, err := st.AuditPage(context.Background(), 10, 0)
 	if err != nil {

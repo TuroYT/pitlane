@@ -17,6 +17,13 @@ func (m *Manager) housekeeping() {
 	if err := m.store.PruneJobs(retention); err != nil {
 		m.log.Warn("prune job history", "error", err)
 	}
+	// After the pruning: closing a job gives it a later end, which would
+	// keep a job already past the retention for another day or more.
+	if n, err := m.store.CloseLostJobs(time.Now()); err != nil {
+		m.log.Warn("close lost jobs", "error", err)
+	} else if n > 0 {
+		m.log.Info("closed jobs that never reported their end", "jobs", n)
+	}
 	if err := m.store.PruneAudit(retention); err != nil {
 		m.log.Warn("prune audit log", "error", err)
 	}
