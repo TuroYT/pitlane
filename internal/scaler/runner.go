@@ -23,7 +23,7 @@ type runner struct {
 	lease       pool.Lease
 	busy        bool      // running a job (set by JobStarted, never cleared)
 	exited      bool      // its container is gone
-	killed      bool      // killed for exceeding the job time limit
+	killed      bool      // being stopped: over the job time limit, or on request
 	busySince   time.Time // when its job started
 	jobID       string    // GitHub job it runs, cleared on JobCompleted
 	jobName     string
