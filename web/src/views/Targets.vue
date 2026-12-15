@@ -135,7 +135,7 @@ async function copy(text: string) {
       <p class="muted">Repositories and organizations Pitlane provides runners to. In a workflow, use <code>runs-on: &lt;label&gt;</code>; repository and organization labels both work.</p>
     </div>
     <p v-if="!isAdmin" class="alert info">
-      Your role is {{ status?.role }}: {{ canToggle ? 'you can enable or disable targets, nothing else' : 'read only' }}.
+      Your role is {{ status?.role }}: {{ canToggle ? 'you can enable or disable targets and stop running jobs, nothing else' : 'read only' }}.
     </p>
     <p v-if="error" class="alert error" role="alert">{{ error }}</p>
 

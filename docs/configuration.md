@@ -72,7 +72,7 @@ they may do, is set by admins in **Users**:
 | Role | Can |
 | --- | --- |
 | `viewer` | Read the dashboard, jobs, runner and job logs, job links, the comparison with GitHub-hosted runners and `/metrics`. Changes nothing, sees no settings, users, audit log or secret. |
-| `operator` | Everything a viewer can, plus enable or disable a repository or organization, see the update status, check for updates and pull the runner image. No other target setting, no settings, users, update install or update preferences. |
+| `operator` | Everything a viewer can, plus enable or disable a repository or organization, stop running jobs, see the update status, check for updates and pull the runner image. No other target setting, no settings, users, update install or update preferences. |
 | `admin` | Everything: targets, settings, users and rules, updates, the audit log, recreating the GitHub App. |
 
 The server checks the role on every API call (a viewer gets HTTP 403, not just a

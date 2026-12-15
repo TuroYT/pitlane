@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { api, live, bytes, duration, ago, jobWait, slowStorageTitle, waitLabel, waitTitle, type Job, type Slot, type WaitReason } from '../api'
+import { api, post, live, bytes, duration, ago, jobWait, slowStorageTitle, waitLabel, waitTitle, type Job, type Slot, type WaitReason } from '../api'
 import { quantile } from '../charts'
 import JobTable from '../components/JobTable.vue'
 import JobStatus from '../components/JobStatus.vue'
@@ -9,6 +9,7 @@ import JobLinks from '../components/JobLinks.vue'
 import TrendCharts from '../components/TrendCharts.vue'
 import CompareChart from '../components/CompareChart.vue'
 import MemoryPanel from '../components/MemoryPanel.vue'
+import { can } from '../session'
 
 // Recent jobs are refreshed with the live state; the longer history behind the
 // charts only once a minute.
@@ -52,13 +53,34 @@ const waitingFor = computed(() => {
   const short: Record<WaitReason, string> = { slot: 'for a slot', memory: 'for memory', strict_slot: 'for a strict slot' }
   return (Object.keys(by) as WaitReason[]).map((r) => ({ reason: r, n: by[r]!, label: short[r] }))
 })
-const memory = computed(() => snap.value?.memory)
-const memoryWaiter = computed(() => {
-  const m = memory.value
-  if (!m?.waitingTarget) return ''
-  const t = enabled.value.find((x) => x.id === m.waitingTarget)
-  return t ? (t.kind === 'repo' ? `${t.owner}/${t.repo}` : t.owner) : ''
-})
+
+// Stopping running jobs (operators and up; the server checks the same).
+const canStop = computed(() => can('operator'))
+const stopping = computed(() => new Set((snap.value?.targets ?? []).flatMap((t) => t.runners.filter((r) => r.stopping).map((r) => r.name))))
+const stoppable = computed(() => slots.value.filter((s) => s.status === 'busy' && s.runner && !stopping.value.has(s.runner)))
+const asked = ref(new Set<string>()) // stop requests on their way
+const stopError = ref('')
+async function stopRunners(path: string, names: string[]) {
+  stopError.value = ''
+  for (const n of names) asked.value.add(n)
+  try {
+    await post(path, {})
+  } catch (e) {
+    stopError.value = `Could not stop: ${e instanceof Error ? e.message : String(e)}`
+  } finally {
+    for (const n of names) asked.value.delete(n)
+  }
+}
+function stopSlot(s: Slot) {
+  const job = slotJob(s.runner)?.jobName || 'the job'
+  if (!confirm(`Stop ${job} on slot #${s.index}? It ends as failed on GitHub and its slot is cleaned, which frees its memory.`)) return
+  stopRunners(`/api/runners/${encodeURIComponent(s.runner)}/stop`, [s.runner])
+}
+function stopAll() {
+  const n = stoppable.value.length
+  if (!confirm(`Stop the ${n} running ${n === 1 ? 'job' : 'jobs'}? They end as failed on GitHub and their slots are cleaned, which frees their memory.`)) return
+  stopRunners('/api/runners/stop-busy', stoppable.value.map((s) => s.runner))
+}
 const problems = computed(() => enabled.value.filter((t) => t.status === 'error' || t.status === 'no-credentials'))
 
 const active = computed(() => recent.value.filter((j) => !j.finishedAt).sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0)))
@@ -183,20 +205,10 @@ function level(p: number) {
           <h2>Slots</h2>
           <p class="muted small">Each slot runs one job at a time and keeps its Docker cache warm between jobs.</p>
         </div>
+        <button v-if="canStop && stoppable.length" type="button" class="small danger" :disabled="asked.size > 0"
+          title="Stop every running job and clean its slot, to free memory" @click="stopAll">Stop all jobs</button>
       </div>
-      <div v-if="memory && memory.budget" class="box box-body budget" aria-label="Memory budget">
-        <div class="meter-head">
-          <strong title="Host memory minus the reserve kept for the system. A job starts only when its predicted memory fits next to the running jobs.">Memory budget</strong>
-          <span v-if="memory.enabled" class="muted num">{{ bytes(memory.committed) }} committed of {{ bytes(memory.budget) }}
-            <span title="Reserved for the running jobs from their predictions">· predicted {{ bytes(memory.predicted) }}</span>
-            <span title="What the running jobs use now">· using {{ bytes(memory.actual) }}</span></span>
-          <span v-else class="muted">Admission off: only the slot count limits parallel jobs</span>
-        </div>
-        <div class="bar" aria-hidden="true"><div :class="level(pct(memory.committed, memory.budget))" :style="{ width: pct(memory.committed, memory.budget) + '%' }" /></div>
-        <p v-if="memory.enabled && memory.waitingBytes" class="small warn-text" :title="waitTitle.memory">
-          Next to start: a job of {{ memoryWaiter || 'another repository' }} that needs {{ bytes(memory.waitingBytes) }}.
-        </p>
-      </div>
+      <p v-if="stopError" class="alert error" role="alert">{{ stopError }}</p>
       <div class="slots" role="list" aria-label="Slots">
         <div v-for="s in snap.slots" :key="s.index" class="slot" :class="s.status" role="listitem">
           <div class="slot-head">
@@ -204,7 +216,7 @@ function level(p: number) {
             <span class="slot-name">#{{ s.index }}</span>
             <span v-if="slowStorageTitle(s.storageDriver)" class="badge warn slot-tag" :title="slowStorageTitle(s.storageDriver)">{{ s.storageDriver }}</span>
             <span v-if="s.strictOnly" class="badge muted slot-tag" title="Reserved for strict jobs (public repositories): they run here instead of wiping another slot's warm cache.">strict</span>
-            <span class="slot-state">{{ slotLabel[s.status] ?? s.status }}</span>
+            <span class="slot-state">{{ stopping.has(s.runner) ? 'Stopping' : slotLabel[s.status] ?? s.status }}</span>
           </div>
           <div v-if="s.status === 'busy'" class="slot-body">
             <template v-if="slotJob(s.runner)">
@@ -222,6 +234,8 @@ function level(p: number) {
           <div v-if="slotMemory(s)" class="slot-mem num" :class="{ 'warn-text': slotMemory(s)!.over }" :title="slotMemory(s)!.title">
             {{ slotMemory(s)!.label }}
           </div>
+          <button v-if="canStop && s.status === 'busy' && s.runner && !stopping.has(s.runner)" type="button" class="link danger slot-stop"
+            :disabled="asked.has(s.runner)" :aria-label="`Stop the job on slot #${s.index}`" @click="stopSlot(s)">{{ asked.has(s.runner) ? 'Stopping…' : 'Stop' }}</button>
           <div v-if="s.status === 'error'" class="slot-body error-text">{{ s.error }}</div>
           <div v-else-if="s.status !== 'busy'" class="slot-body muted" :title="slotIdle(s.owner).title">{{ slotIdle(s.owner).label }}</div>
         </div>

@@ -177,7 +177,8 @@ headers; if it sets one of the above, make sure it does not contradict Pitlane's
   then deleted.
 - Only GitHub logins listed in **Users**, or matching one of its organization
   or team rules, can sign in, with a role: `viewer` (read only), `operator`
-  (also pauses or resumes targets, checks for updates, pulls the runner image)
+  (also pauses or resumes targets, stops running jobs, checks for updates,
+  pulls the runner image)
   or `admin` (everything). See [Users and roles](configuration.md#users-and-roles).
 - Roles are enforced by the server on every API route (HTTP 403 for a lower
   role) and read again on every request: a demoted user loses the rights at
