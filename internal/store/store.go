@@ -29,8 +29,9 @@ const (
 )
 
 // dsnPragmas are set on every connection: WAL lets readers run while a job
-// is written, busy_timeout (ms) waits for a lock instead of failing.
-const dsnPragmas = "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+// is written, busy_timeout (ms) waits for a lock instead of failing. A
+// variable only so that the package's tests can turn fsync off (main_test.go).
+var dsnPragmas = "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
 
 // dbFiles are the files SQLite keeps for the database in WAL mode.
 var dbFiles = []string{dbFile, dbFile + "-wal", dbFile + "-shm"}
