@@ -52,9 +52,6 @@ func TestHousekeeping(t *testing.T) {
 	}
 	if len(jobs) != 1 || jobs[0].JobID != "recent" {
 		t.Errorf("jobs kept: %+v", jobs)
-	} else if jobs[0].Result != store.ResultLost {
-		// Queued 6 days ago and never started: past GitHub's 24 h wait.
-		t.Errorf("recent job not closed as lost: %+v", jobs[0])
 	}
 	audit, _, err := st.AuditPage(context.Background(), 10, 0)
 	if err != nil {
@@ -75,5 +72,31 @@ func TestHousekeeping(t *testing.T) {
 	}
 	if _, ok := st.Session("expired"); ok {
 		t.Error("expired session still valid")
+	}
+}
+
+// housekeeping prunes first, then closes as lost the jobs that never
+// reported their end: a job past the retention is deleted, not closed (its
+// later end would keep it another day), a recent one is closed.
+func TestHousekeepingClosesLostJobs(t *testing.T) {
+	h := newHarness(t, store.Target{}, 1)
+	if err := h.st.Set("history_days", "7"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for id, at := range map[string]time.Time{"old": now.Add(-8 * 24 * time.Hour), "recent": now.Add(-6 * 24 * time.Hour)} {
+		if err := h.st.UpsertJob(store.Job{TargetID: 1, JobID: id, Slot: -1, QueuedAt: at.Unix()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	h.m.housekeeping()
+
+	jobs, err := h.st.Jobs(context.Background(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 1 || jobs[0].JobID != "recent" || jobs[0].Result != store.ResultLost {
+		t.Errorf("jobs after housekeeping: %+v, want only recent, closed as lost", jobs)
 	}
 }
