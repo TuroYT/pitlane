@@ -74,12 +74,12 @@ async function stopRunners(path: string, names: string[]) {
 function stopSlot(s: Slot) {
   const job = slotJob(s.runner)?.jobName || 'the job'
   if (!confirm(`Stop ${job} on slot #${s.index}? It ends as failed on GitHub and its slot is cleaned, which frees its memory.`)) return
-  stopRunners(`/api/runners/${encodeURIComponent(s.runner)}/stop`, [s.runner])
+  void stopRunners(`/api/runners/${encodeURIComponent(s.runner)}/stop`, [s.runner])
 }
 function stopAll() {
   const n = stoppable.value.length
   if (!confirm(`Stop the ${n} running ${n === 1 ? 'job' : 'jobs'}? They end as failed on GitHub and their slots are cleaned, which frees their memory.`)) return
-  stopRunners('/api/runners/stop-busy', stoppable.value.map((s) => s.runner))
+  void stopRunners('/api/runners/stop-busy', stoppable.value.map((s) => s.runner))
 }
 const problems = computed(() => enabled.value.filter((t) => t.status === 'error' || t.status === 'no-credentials'))
 
