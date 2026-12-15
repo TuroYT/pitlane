@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	_ "modernc.org/sqlite"
@@ -30,8 +31,21 @@ const (
 
 // dsnPragmas are set on every connection: WAL lets readers run while a job
 // is written, busy_timeout (ms) waits for a lock instead of failing. A
-// variable only so that the package's tests can turn fsync off (main_test.go).
+// variable only for NoSyncForTests.
 var dsnPragmas = "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+
+// NoSyncPragma turns SQLite's fsync off. For throwaway test databases only.
+const NoSyncPragma = "_pragma=synchronous(OFF)"
+
+// NoSyncForTests makes every store opened afterwards skip fsync. Tests only,
+// from a TestMain: their databases are thrown away, and on a CI runner whose
+// disk is busy the fsyncs pushed whole packages past the test timeout. Never
+// call it in Pitlane itself: a crash could then corrupt the database.
+func NoSyncForTests() {
+	if !strings.Contains(dsnPragmas, NoSyncPragma) {
+		dsnPragmas += "&" + NoSyncPragma
+	}
+}
 
 // dbFiles are the files SQLite keeps for the database in WAL mode.
 var dbFiles = []string{dbFile, dbFile + "-wal", dbFile + "-shm"}

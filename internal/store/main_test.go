@@ -5,14 +5,12 @@ import (
 	"testing"
 )
 
-// noSync turns off SQLite's fsync in the databases the tests open: they are
-// thrown away, and the migration tests build hundreds of them. On a CI runner
-// whose disk was busy, those fsyncs made the package pass the 10-minute
-// test timeout (TestMigrateWithAnyIndexMissing alone ran for 6 minutes,
-// against 35 s on an idle disk).
-const noSync = "_pragma=synchronous(OFF)"
+// noSync is NoSyncPragma for the migration tests' own connections: they
+// build hundreds of databases (TestMigrateWithAnyIndexMissing made 34,428
+// fsyncs and ran for 6 minutes on a CI runner with a busy disk).
+const noSync = NoSyncPragma
 
 func TestMain(m *testing.M) {
-	dsnPragmas += "&" + noSync
+	NoSyncForTests()
 	os.Exit(m.Run())
 }
