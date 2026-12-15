@@ -206,6 +206,11 @@ export interface Settings {
   strictSlots: number
   // Read-only: slots reserved for strict jobs right now.
   strictSlotsActive: number
+  /** RAM disk per slot in GB (0: off); optional for older servers. */
+  ramDiskGb?: number
+  // Read-only (bytes): the host's memory and the memory reserve.
+  memTotal?: number
+  memReserve?: number
 }
 
 export interface ActionsCacheStats {

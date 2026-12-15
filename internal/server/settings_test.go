@@ -21,6 +21,7 @@ type stalePool struct {
 func (p stalePool) Config() pool.Config                          { return p.cfg }
 func (p stalePool) Configure(context.Context, pool.Config) error { return nil }
 func (p stalePool) StrictSlots() int                             { return 0 }
+func (p stalePool) Memory() pool.MemoryState                     { return pool.MemoryState{} }
 
 func TestPutSettingsAnswersWithWhatItSaved(t *testing.T) {
 	s, _, _ := newErrServer(t)

@@ -48,6 +48,11 @@ type Settings struct {
 	MemoryReserveMB   int64 `json:"memoryReserveMb"`
 	StrictSlots       int   `json:"strictSlots"`
 	StrictSlotsActive int   `json:"strictSlotsActive"`
+	// RAM disk per slot (GB, 0 = off, see pool's ramdisk.go). MemTotal and
+	// MemReserve (read-only, bytes) let the UI show what it costs.
+	RAMDiskGB  int   `json:"ramDiskGb"`
+	MemTotal   int64 `json:"memTotal"`
+	MemReserve int64 `json:"memReserve"`
 }
 
 // Defaults of the settings that are not the pool's own.
@@ -78,6 +83,7 @@ func LoadPoolConfig(st *store.Store, dataDir string) pool.Config {
 		MemoryAdmission:      st.Get("memory_admission", "true") == "true",
 		MemoryReserveMB:      int64(st.GetInt("memory_reserve_mb", pool.DefaultMemoryReserveMB)),
 		StrictSlots:          st.GetInt("strict_slots", pool.AutoStrictSlots),
+		RAMDiskGB:            st.GetInt("ram_disk_gb", 0),
 	}
 }
 
@@ -91,6 +97,7 @@ func (s *Server) settings(r *http.Request) Settings {
 
 // settingsOf shows the pool configuration c with the other settings.
 func (s *Server) settingsOf(r *http.Request, c pool.Config) Settings {
+	mem := s.pool.Memory()
 	return Settings{
 		Slots: c.Slots, RunnerImage: c.RunnerImage, DindImage: c.DindImage, CPUShares: c.CPUShares, MemoryMB: c.MemoryMB,
 		CacheScope: c.CacheScope, Mirror: c.Mirror, QEMU: !c.NoQEMU, KeepBuildGB: c.KeepBuildGB, MinFreeDiskGB: c.MinFreeDiskGB,
@@ -99,6 +106,7 @@ func (s *Server) settingsOf(r *http.Request, c pool.Config) Settings {
 		ActionsCache:    c.ActionsCache, ActionsCacheGB: c.ActionsCacheGB, ActionsCacheOwnerPct: c.ActionsCacheOwnerPct,
 		ActionsCacheStats: s.actionsCacheStats(),
 		MemoryAdmission:   c.MemoryAdmission, MemoryReserveMB: c.MemoryReserveMB, StrictSlots: c.StrictSlots, StrictSlotsActive: s.pool.StrictSlots(),
+		RAMDiskGB: c.RAMDiskGB, MemTotal: mem.Total, MemReserve: mem.Reserve,
 	}
 }
 
@@ -111,7 +119,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 // audit log lists their changes.
 var settingKeys = []string{"slots", "runner_image", "dind_image", "cpu_shares", "memory_mb", "cache_scope", "mirror", "qemu",
 	"keep_build_gb", "min_free_disk_gb", "actions_cache", "actions_cache_gb", "actions_cache_owner_pct", "memory_admission", "memory_reserve_mb",
-	"strict_slots", "history_days", "base_url"}
+	"strict_slots", "ram_disk_gb", "history_days", "base_url"}
 
 // settingValues are the stored values of the settings in.
 func settingValues(in Settings) map[string]string {
@@ -128,6 +136,7 @@ func settingValues(in Settings) map[string]string {
 		"actions_cache_owner_pct": strconv.Itoa(min(100, max(1, in.ActionsCacheOwnerPct))),
 		"memory_admission":        strconv.FormatBool(in.MemoryAdmission), "memory_reserve_mb": strconv.FormatInt(max(0, in.MemoryReserveMB), 10),
 		"strict_slots": strconv.Itoa(max(pool.AutoStrictSlots, in.StrictSlots)),
+		"ram_disk_gb":  strconv.Itoa(max(0, in.RAMDiskGB)),
 	}
 	if b := strings.TrimRight(strings.TrimSpace(in.BaseURL), "/"); b != "" {
 		kv["base_url"] = b
@@ -150,7 +159,34 @@ const (
 	maxSlots = 64
 	// minMetricsToken is the shortest metrics token accepted.
 	minMetricsToken = 16
+	// maxRAMDiskGB is the largest RAM disk per slot accepted.
+	maxRAMDiskGB = 1024
 )
+
+// validateRAMDisk returns why the RAM disks of in cannot fit the host's
+// memory mem, or "". Their pages cannot be reclaimed: every slot's RAM disk
+// together may use at most three quarters of the memory left after the
+// reserve, the rest stays for the jobs themselves.
+func validateRAMDisk(in Settings, mem pool.MemoryState) string {
+	if in.RAMDiskGB <= 0 {
+		return ""
+	}
+	if mem.Total <= 0 {
+		return "the RAM disk needs the host's memory size, which Pitlane cannot read"
+	}
+	need := int64(in.RAMDiskGB) << 30 * int64(in.Slots)
+	reserve := min(max(0, in.MemoryReserveMB)<<20, mem.Total/2)
+	limit := (mem.Total - reserve) / 4 * 3
+	if need > limit {
+		return fmt.Sprintf("RAM disks of %d slots × %d GB need %s, more than the %s they may use "+
+			"(three quarters of the host's %s minus the %s reserve): lower the RAM disk size or the number of slots",
+			in.Slots, in.RAMDiskGB, gib(need), gib(limit), gib(mem.Total), gib(reserve))
+	}
+	return ""
+}
+
+// gib formats a byte count in GB with one decimal.
+func gib(b int64) string { return strconv.FormatFloat(float64(b)/(1<<30), 'f', 1, 64) + " GB" }
 
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	in := s.settingsBase()
@@ -158,6 +194,10 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if msg := validateSettings(in); msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
+		return
+	}
+	if msg := validateRAMDisk(in, s.pool.Memory()); msg != "" {
 		writeErr(w, http.StatusBadRequest, msg)
 		return
 	}
@@ -189,7 +229,7 @@ func (s *Server) settingsBase() Settings {
 	cur := s.pool.Config()
 	return Settings{MinFreeDiskGB: cur.MinFreeDiskGB, ActionsCache: cur.ActionsCache, ActionsCacheGB: cur.ActionsCacheGB,
 		ActionsCacheOwnerPct: cur.ActionsCacheOwnerPct, MemoryAdmission: cur.MemoryAdmission, MemoryReserveMB: cur.MemoryReserveMB,
-		StrictSlots: cur.StrictSlots}
+		StrictSlots: cur.StrictSlots, RAMDiskGB: cur.RAMDiskGB}
 }
 
 // validateSettings returns why in cannot be saved, or "". Other values out
@@ -202,6 +242,8 @@ func validateSettings(in Settings) string {
 		return "slots reserved for strict jobs must be -1 (auto) or between 0 and the number of parallel jobs minus one"
 	case in.MemoryReserveMB < 0:
 		return "the memory reserve cannot be negative"
+	case in.RAMDiskGB < 0 || in.RAMDiskGB > maxRAMDiskGB:
+		return fmt.Sprintf("the RAM disk per slot must be between 0 (off) and %d GB", maxRAMDiskGB)
 	}
 	if in.MetricsToken != nil {
 		if tok := strings.TrimSpace(*in.MetricsToken); tok != "" && len(tok) < minMetricsToken {

@@ -32,6 +32,9 @@ type Config struct {
 	// StrictSlots is how many slots only strict jobs use (AutoStrictSlots:
 	// one while a strict target is enabled, else none).
 	StrictSlots int
+	// RAMDiskGB puts each slot's Docker data and workspace on a tmpfs of
+	// that size (0 = on disk, the default). See ramdisk.go.
+	RAMDiskGB int
 }
 
 // AutoStrictSlots lets the pool reserve one slot for strict jobs while a
@@ -107,6 +110,7 @@ func (c *Config) defaultMemory() {
 	if c.MemoryReserveMB < 0 {
 		c.MemoryReserveMB = DefaultMemoryReserveMB
 	}
+	c.RAMDiskGB = max(0, c.RAMDiskGB)
 }
 
 // WithDefaults returns c with the defaults Configure applies to the settings
@@ -123,4 +127,21 @@ func (c Config) memoryBytes() int64 {
 		return 0
 	}
 	return c.MemoryMB << 20
+}
+
+// slotMemoryBytes is the memory limit of a runner or slot daemon whose slot
+// has a RAM disk of ramGB: its files are charged to the container writing
+// them, so the limit grows by the RAM disk size (0: unlimited).
+func (c Config) slotMemoryBytes(ramGB int) int64 {
+	m := c.memoryBytes()
+	if m == 0 {
+		return 0
+	}
+	return m + int64(max(0, ramGB))<<30
+}
+
+// RAMDiskBytes is the memory every slot's RAM disk may hold at most (0
+// when the RAM disk is off).
+func (c Config) RAMDiskBytes() int64 {
+	return int64(max(0, c.RAMDiskGB)) << 30 * int64(max(0, c.Slots))
 }
