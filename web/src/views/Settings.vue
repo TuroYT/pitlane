@@ -180,10 +180,12 @@ async function save(clearMetricsToken = false) {
           slot restarts, and that memory is taken from the jobs. The pnpm store stays on disk. Changing it wipes each slot
           once it is idle.
         </small>
-        <small v-if="ramCost && ramCost.need > 0" :class="{ 'warn-text': ramCost.over }" role="status">
-          Memory taken: {{ s.slots }} slots × {{ s.ramDiskGb }} GB = {{ gb(ramCost.need) }}
-          <template v-if="s.memTotal">of the host's {{ gb(s.memTotal) }}, at most {{ gb(ramCost.limit) }} allowed.</template>
-          <template v-if="ramCost.over"> Too much: lower the size or the number of slots.</template>
+        <small v-if="ramCost && ramCost.need > 0">
+          <output :class="{ 'warn-text': ramCost.over }">
+            Memory taken: {{ s.slots }} slots × {{ s.ramDiskGb }} GB = {{ gb(ramCost.need) }}
+            <template v-if="s.memTotal">of the host's {{ gb(s.memTotal) }}, at most {{ gb(ramCost.limit) }} allowed.</template>
+            <template v-if="ramCost.over"> Too much: lower the size or the number of slots.</template>
+          </output>
         </small>
       </label>
       <label>

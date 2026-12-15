@@ -136,28 +136,32 @@ func TestSlotMemoryBytes(t *testing.T) {
 	}
 }
 
+// runReleaseRAM runs releaseRAMScript(inner) with a RAM disk use% of use;
+// it returns the output, the docker calls and the exit error.
+func runReleaseRAM(t *testing.T, use, inner string) (string, string, error) {
+	t.Helper()
+	dir := t.TempDir()
+	log := filepath.Join(dir, "docker.log")
+	write(t, filepath.Join(dir, "docker"), "#!/bin/sh\necho \"$*\" >>"+log+"\n")
+	write(t, filepath.Join(dir, "df"), "#!/bin/sh\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\ntmpfs 100 50 50 "+use+"%% /pitlane-ram\\n'\n")
+	for _, f := range []string{"docker", "df"} {
+		if err := os.Chmod(filepath.Join(dir, f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("sh", "-c", releaseRAMScript(inner))
+	cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin"}
+	out, err := cmd.Output()
+	b, _ := os.ReadFile(log)
+	return string(out), string(b), err
+}
+
 // releaseRAMScript with stub docker and df commands: the exit code of the
 // cleanup is kept, the hard prune only runs after a successful cleanup that
 // left the RAM disk at least half full.
 func TestReleaseRAMScript(t *testing.T) {
-	run := func(t *testing.T, use, inner string) (string, string, error) {
-		dir := t.TempDir()
-		log := filepath.Join(dir, "docker.log")
-		write(t, filepath.Join(dir, "docker"), "#!/bin/sh\necho \"$*\" >>"+log+"\n")
-		write(t, filepath.Join(dir, "df"), "#!/bin/sh\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\ntmpfs 100 50 50 "+use+"%% /pitlane-ram\\n'\n")
-		for _, f := range []string{"docker", "df"} {
-			if err := os.Chmod(filepath.Join(dir, f), 0o755); err != nil {
-				t.Fatal(err)
-			}
-		}
-		cmd := exec.Command("sh", "-c", releaseRAMScript(inner))
-		cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin"}
-		out, err := cmd.Output()
-		b, _ := os.ReadFile(log)
-		return string(out), string(b), err
-	}
 	t.Run("half full: hard prune", func(t *testing.T) {
-		out, calls, err := run(t, "50", "true")
+		out, calls, err := runReleaseRAM(t, "50", "true")
 		if err != nil || !strings.Contains(calls, "image prune -af") || !strings.Contains(calls, "builder prune -af") {
 			t.Fatalf("err %v calls %q", err, calls)
 		}
@@ -166,12 +170,12 @@ func TestReleaseRAMScript(t *testing.T) {
 		}
 	})
 	t.Run("just below: no prune", func(t *testing.T) {
-		if _, calls, err := run(t, "49", "true"); err != nil || calls != "" {
+		if _, calls, err := runReleaseRAM(t, "49", "true"); err != nil || calls != "" {
 			t.Fatalf("err %v calls %q", err, calls)
 		}
 	})
 	t.Run("failed cleanup keeps failing, no prune", func(t *testing.T) {
-		out, calls, err := run(t, "99", "false")
+		out, calls, err := runReleaseRAM(t, "99", "false")
 		if err == nil || calls != "" || parseRAMUse(out, "ram_after") != -1 {
 			t.Fatalf("err %v calls %q out %q: a failed cleanup must stay failed", err, calls, out)
 		}
@@ -330,140 +334,160 @@ func TestBudgetSubtractsRAMDisks(t *testing.T) {
 	}
 }
 
-// A slot whose storage does not match the settings is wiped (all its
-// volumes go) and created again with a RAM disk; with a runner in it, it
-// is only marked and its runners keep the daemon's storage meanwhile.
-func TestEnsureSlotStorageChange(t *testing.T) {
-	diskSlot := reply(map[string]any{"Id": "c", "Config": map[string]any{"Labels": map[string]string{LabelSpec: slotSpecVersion}}, "State": map[string]any{"Running": true}})
-	t.Run("busy: marked, runners stay on disk", func(t *testing.T) {
-		p, _ := slotPool(1, SlotState{Index: 0, Status: statusBusy, Owner: "acme"})
-		p.cfg.RAMDiskGB = 2
-		routes := map[string]http.HandlerFunc{
-			"GET /networks/pitlane-slot-0":        reply(map[string]string{"Id": "n"}),
-			"GET /containers/pitlane-slot-0/json": diskSlot,
-			"GET /containers/json":                reply([]map[string]string{{"Id": "r"}}),
-		}
-		api := newDockerAPI(t, p, routes)
-		if err := p.ensureSlot(context.Background(), 0); err != nil {
-			t.Fatal(err)
-		}
-		if p.slots[0].upgrade || p.slotRAMGB(0) != 0 || slices.Contains(api.called(), "DELETE /containers/pitlane-slot-0") {
-			t.Fatalf("upgrade %v ram %d calls %v", p.slots[0].upgrade, p.slotRAMGB(0), api.called())
-		}
+// runningDiskSlot answers the inspection of a running slot on disk.
+var runningDiskSlot = reply(map[string]any{"Id": "c", "Config": map[string]any{"Labels": map[string]string{LabelSpec: slotSpecVersion}}, "State": map[string]any{"Running": true}})
+
+// A slot on the wrong storage with a runner in it is only marked: its
+// runners keep the daemon's storage, and its release wipes it.
+func TestEnsureSlotStorageChangeBusy(t *testing.T) {
+	p, _ := slotPool(1, SlotState{Index: 0, Status: statusBusy, Owner: "acme"})
+	p.cfg.RAMDiskGB = 2
+	api := newDockerAPI(t, p, map[string]http.HandlerFunc{
+		"GET /networks/pitlane-slot-0":        reply(map[string]string{"Id": "n"}),
+		"GET /containers/pitlane-slot-0/json": runningDiskSlot,
+		"GET /containers/json":                reply([]map[string]string{{"Id": "r"}}),
 	})
-	t.Run("idle: wiped and created with a RAM disk", func(t *testing.T) {
-		p, _ := slotPool(1, SlotState{Index: 0, Status: statusStarting, Owner: "acme"})
-		p.cfg.RAMDiskGB = 2
-		p.cfg.StateFile = filepath.Join(t.TempDir(), "slots.json")
-		var mu sync.Mutex
-		gone := false
-		var created struct {
-			Labels     map[string]string
-			HostConfig struct{ Mounts []mount.Mount }
+	if err := p.ensureSlot(context.Background(), 0); err != nil {
+		t.Fatal(err)
+	}
+	if p.slots[0].upgrade || p.slotRAMGB(0) != 0 || slices.Contains(api.called(), "DELETE /containers/pitlane-slot-0") {
+		t.Fatalf("upgrade %v ram %d calls %v", p.slots[0].upgrade, p.slotRAMGB(0), api.called())
+	}
+}
+
+// storageChangeAPI is a fake Docker API for an idle slot on disk that is
+// wiped and created again with a RAM disk. It records the RAM disk volume
+// and the slot container it is asked to create.
+type storageChangeAPI struct {
+	mu      sync.Mutex
+	gone    bool // the slot container was removed
+	volume  map[string]any
+	created struct {
+		Labels     map[string]string
+		HostConfig struct{ Mounts []mount.Mount }
+	}
+}
+
+func (a *storageChangeAPI) inspect(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	gone := a.gone
+	a.mu.Unlock()
+	if gone {
+		replyStatus(http.StatusNotFound)(w, r)
+		return
+	}
+	runningDiskSlot(w, r)
+}
+
+func (a *storageChangeAPI) remove(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	a.gone = true
+	a.mu.Unlock()
+	replyStatus(http.StatusNoContent)(w, r)
+}
+
+func (a *storageChangeAPI) createVolume(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	_ = json.NewDecoder(r.Body).Decode(&a.volume)
+	a.mu.Unlock()
+	reply(map[string]string{"Name": slotRAM(0)})(w, r)
+}
+
+func (a *storageChangeAPI) createContainer(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("name") != slotName(0) { // a volume's chown container
+		reply(map[string]string{"Id": "init"})(w, r)
+		return
+	}
+	a.mu.Lock()
+	_ = json.NewDecoder(r.Body).Decode(&a.created)
+	a.mu.Unlock()
+	reply(map[string]string{"Id": "c2"})(w, r)
+}
+
+func (a *storageChangeAPI) routes() map[string]http.HandlerFunc {
+	routes := map[string]http.HandlerFunc{
+		"GET /networks/pitlane-slot-0":          reply(map[string]string{"Id": "n"}),
+		"GET /containers/pitlane-slot-0/json":   a.inspect,
+		"GET /containers/json":                  reply([]map[string]string{}),
+		"DELETE /containers/pitlane-slot-0":     a.remove,
+		"GET /volumes/pitlane-slot-0-ram":       replyStatus(http.StatusNotFound),
+		"POST /volumes/create":                  a.createVolume,
+		"POST /containers/create":               a.createContainer,
+		"POST /containers/init/start":           replyStatus(http.StatusNoContent),
+		"POST /containers/init/wait":            reply(map[string]int{"StatusCode": 0}),
+		"POST /containers/pitlane-slot-0/start": replyStatus(http.StatusNoContent),
+	}
+	for _, v := range slotVolumes(0) {
+		routes["DELETE /volumes/"+v] = replyStatus(http.StatusNoContent)
+	}
+	for _, v := range slotDiskVolumes(0, true) {
+		routes["GET /volumes/"+v] = reply(map[string]string{"Name": v})
+	}
+	return routes
+}
+
+// An idle slot on the wrong storage is wiped (all its volumes go, it loses
+// its owner) and created again with a RAM disk.
+func TestEnsureSlotStorageChangeIdle(t *testing.T) {
+	p, _ := slotPool(1, SlotState{Index: 0, Status: statusStarting, Owner: "acme"})
+	p.cfg.RAMDiskGB = 2
+	p.cfg.StateFile = filepath.Join(t.TempDir(), "slots.json")
+	fake := &storageChangeAPI{}
+	api := newDockerAPI(t, p, fake.routes())
+	if err := p.ensureSlot(context.Background(), 0); err != nil {
+		t.Fatal(err)
+	}
+	calls := strings.Join(api.called(), ",")
+	for _, v := range slotVolumes(0) {
+		if !strings.Contains(calls, "DELETE /volumes/"+v) {
+			t.Fatalf("volume %s kept across a storage change: %s", v, calls)
 		}
-		var ramOpts map[string]any
-		routes := map[string]http.HandlerFunc{
-			"GET /networks/pitlane-slot-0": reply(map[string]string{"Id": "n"}),
-			"GET /containers/pitlane-slot-0/json": func(w http.ResponseWriter, r *http.Request) {
-				mu.Lock()
-				g := gone
-				mu.Unlock()
-				if g {
-					replyStatus(http.StatusNotFound)(w, r)
-					return
-				}
-				diskSlot(w, r)
-			},
-			"GET /containers/json": reply([]map[string]string{}),
-			"DELETE /containers/pitlane-slot-0": func(w http.ResponseWriter, r *http.Request) {
-				mu.Lock()
-				gone = true
-				mu.Unlock()
-				replyStatus(http.StatusNoContent)(w, r)
-			},
-			"GET /volumes/pitlane-slot-0-ram": replyStatus(http.StatusNotFound),
-			"POST /volumes/create": func(w http.ResponseWriter, r *http.Request) {
-				var body map[string]any
-				_ = json.NewDecoder(r.Body).Decode(&body)
-				mu.Lock()
-				ramOpts = body
-				mu.Unlock()
-				reply(map[string]string{"Name": "pitlane-slot-0-ram"})(w, r)
-			},
-			"POST /containers/create": func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Query().Get("name") != slotName(0) { // a volume's chown container
-					reply(map[string]string{"Id": "init"})(w, r)
-					return
-				}
-				mu.Lock()
-				_ = json.NewDecoder(r.Body).Decode(&created)
-				mu.Unlock()
-				reply(map[string]string{"Id": "c2"})(w, r)
-			},
-			"POST /containers/init/start":           replyStatus(http.StatusNoContent),
-			"POST /containers/init/wait":            reply(map[string]int{"StatusCode": 0}),
-			"POST /containers/pitlane-slot-0/start": replyStatus(http.StatusNoContent),
+	}
+	for _, v := range []string{slotDocker(0), slotWork(0)} {
+		if strings.Contains(calls, "GET /volumes/"+v) {
+			t.Fatalf("disk volume %s created again for a RAM disk slot: %s", v, calls)
 		}
-		for _, v := range slotVolumes(0) {
-			routes["DELETE /volumes/"+v] = replyStatus(http.StatusNoContent)
+	}
+	if p.slots[0].Owner != "" || p.slotRAMGB(0) != 2 {
+		t.Fatalf("owner %q ram %d: a wiped slot has no owner", p.slots[0].Owner, p.slotRAMGB(0))
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if c := fake.created; c.Labels[LabelRAMDisk] != "2" || len(c.HostConfig.Mounts) != 2 || c.HostConfig.Mounts[0].Source != slotRAM(0) {
+		t.Fatalf("created %+v", c)
+	}
+	opts, _ := fake.volume["DriverOpts"].(map[string]any)
+	if fake.volume["Name"] != slotRAM(0) || opts["type"] != "tmpfs" || opts["o"] != "size=2g,mode=0755" {
+		t.Fatalf("RAM disk volume %v", fake.volume)
+	}
+}
+
+// A RAM disk volume of another size is replaced, one of the same size kept.
+func TestEnsureRAMVolumeResize(t *testing.T) {
+	p, _ := slotPool(1, SlotState{Index: 0, Status: statusStarting})
+	var mu sync.Mutex
+	var calls []string
+	rec := func(h http.HandlerFunc, name string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			calls = append(calls, name)
+			mu.Unlock()
+			h(w, r)
 		}
-		for _, v := range slotDiskVolumes(0, true) {
-			routes["GET /volumes/"+v] = reply(map[string]string{"Name": v})
-		}
-		api := newDockerAPI(t, p, routes)
-		if err := p.ensureSlot(context.Background(), 0); err != nil {
-			t.Fatal(err)
-		}
-		calls := strings.Join(api.called(), ",")
-		for _, v := range slotVolumes(0) {
-			if !strings.Contains(calls, "DELETE /volumes/"+v) {
-				t.Fatalf("volume %s kept across a storage change: %s", v, calls)
-			}
-		}
-		for _, v := range []string{slotDocker(0), slotWork(0)} {
-			if strings.Contains(calls, "GET /volumes/"+v) {
-				t.Fatalf("disk volume %s created again for a RAM disk slot: %s", v, calls)
-			}
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		if p.slots[0].Owner != "" || p.slotRAMGB(0) != 2 {
-			t.Fatalf("owner %q ram %d: a wiped slot has no owner", p.slots[0].Owner, p.slots[0].ramGB)
-		}
-		if created.Labels[LabelRAMDisk] != "2" || len(created.HostConfig.Mounts) != 2 || created.HostConfig.Mounts[0].Source != slotRAM(0) {
-			t.Fatalf("created %+v", created)
-		}
-		opts, _ := ramOpts["DriverOpts"].(map[string]any)
-		if ramOpts["Name"] != slotRAM(0) || opts["type"] != "tmpfs" || opts["o"] != "size=2g,mode=0755" {
-			t.Fatalf("RAM disk volume %v", ramOpts)
-		}
+	}
+	newDockerAPI(t, p, map[string]http.HandlerFunc{
+		"GET /volumes/pitlane-slot-0-ram":    reply(map[string]any{"Name": slotRAM(0), "Labels": map[string]string{LabelRAMDisk: "4"}}),
+		"GET /containers/json":               reply([]map[string]string{}),
+		"DELETE /volumes/pitlane-slot-0-ram": rec(replyStatus(http.StatusNoContent), "delete"),
+		"POST /volumes/create":               rec(reply(map[string]string{"Name": slotRAM(0)}), "create"),
 	})
-	t.Run("a RAM disk volume of another size is replaced", func(t *testing.T) {
-		p, _ := slotPool(1, SlotState{Index: 0, Status: statusStarting})
-		var calls []string
-		var mu sync.Mutex
-		rec := func(h http.HandlerFunc, name string) http.HandlerFunc {
-			return func(w http.ResponseWriter, r *http.Request) {
-				mu.Lock()
-				calls = append(calls, name)
-				mu.Unlock()
-				h(w, r)
-			}
-		}
-		newDockerAPI(t, p, map[string]http.HandlerFunc{
-			"GET /volumes/pitlane-slot-0-ram":    reply(map[string]any{"Name": slotRAM(0), "Labels": map[string]string{LabelRAMDisk: "4"}}),
-			"GET /containers/json":               reply([]map[string]string{}),
-			"DELETE /volumes/pitlane-slot-0-ram": rec(replyStatus(http.StatusNoContent), "delete"),
-			"POST /volumes/create":               rec(reply(map[string]string{"Name": slotRAM(0)}), "create"),
-		})
-		if err := p.ensureRAMVolume(context.Background(), 0, 2); err != nil || !slices.Equal(calls, []string{"delete", "create"}) {
-			t.Fatalf("err %v calls %v", err, calls)
-		}
-		calls = nil
-		if err := p.ensureRAMVolume(context.Background(), 0, 4); err != nil || len(calls) != 0 {
-			t.Fatalf("same size must be kept: err %v calls %v", err, calls)
-		}
-	})
+	if err := p.ensureRAMVolume(context.Background(), 0, 2); err != nil || !slices.Equal(calls, []string{"delete", "create"}) {
+		t.Fatalf("err %v calls %v", err, calls)
+	}
+	calls = nil
+	if err := p.ensureRAMVolume(context.Background(), 0, 4); err != nil || len(calls) != 0 {
+		t.Fatalf("same size must be kept: err %v calls %v", err, calls)
+	}
 }
 
 // checkRAMDisk refuses a daemon without volume subpaths.

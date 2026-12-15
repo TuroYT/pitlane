@@ -123,38 +123,41 @@ func TestTakeFailed(t *testing.T) {
 	}
 }
 
+// testRebuildEmptiesSlot: everything is removed, then started again empty.
+func testRebuildEmptiesSlot(t *testing.T) {
+	p, _ := slotPool(1, SlotState{Index: 0, Status: statusStarting, Owner: "acme", TargetID: 4})
+	p.slots[0].dirty = true
+	p.cfg.StateFile = filepath.Join(t.TempDir(), "slots.json")
+	routes := map[string]http.HandlerFunc{"DELETE /containers/pitlane-slot-0": replyStatus(http.StatusNoContent)}
+	for _, v := range slotVolumes(0) {
+		routes["DELETE /volumes/"+v] = replyStatus(http.StatusNoContent)
+	}
+	routes["GET /containers/json"] = reply([]any{}) // containers still using its volumes
+	slotUpRoutes(routes, 0)
+	// The volumes are created again and prepared for the runner user.
+	for _, v := range slotVolumes(0) {
+		routes["GET /volumes/"+v] = reply(map[string]string{"Name": v})
+	}
+	routes["POST /containers/create"] = reply(map[string]string{"Id": "init"})
+	routes["POST /containers/init/start"] = replyStatus(http.StatusNoContent)
+	routes["POST /containers/init/wait"] = reply(map[string]int{"StatusCode": 0})
+	api := newDockerAPI(t, p, routes)
+	p.rebuildSlot(context.Background(), 0)
+	s := p.slots[0]
+	if s.Status != statusReady || s.dirty || s.Owner != "" || s.TargetID != 0 {
+		t.Fatalf("rebuilt slot: %+v dirty=%v", s.SlotState, s.dirty)
+	}
+	if n := strings.Count(strings.Join(api.called(), ","), "DELETE /volumes/"); n != len(slotVolumes(0)) {
+		t.Fatalf("removed %d volumes, want its %d (RAM disk ones included): %v", n, len(slotVolumes(0)), api.called())
+	}
+	b, _ := os.ReadFile(p.cfg.StateFile)
+	if !strings.Contains(string(b), `"owner":""`) {
+		t.Fatalf("the emptied slot must be persisted: %s", b)
+	}
+}
+
 func TestRebuildSlot(t *testing.T) {
-	t.Run("everything removed then started again empty", func(t *testing.T) {
-		p, _ := slotPool(1, SlotState{Index: 0, Status: statusStarting, Owner: "acme", TargetID: 4})
-		p.slots[0].dirty = true
-		p.cfg.StateFile = filepath.Join(t.TempDir(), "slots.json")
-		routes := map[string]http.HandlerFunc{"DELETE /containers/pitlane-slot-0": replyStatus(http.StatusNoContent)}
-		for _, v := range slotVolumes(0) {
-			routes["DELETE /volumes/"+v] = replyStatus(http.StatusNoContent)
-		}
-		routes["GET /containers/json"] = reply([]any{}) // containers still using its volumes
-		slotUpRoutes(routes, 0)
-		// The volumes are created again and prepared for the runner user.
-		for _, v := range slotVolumes(0) {
-			routes["GET /volumes/"+v] = reply(map[string]string{"Name": v})
-		}
-		routes["POST /containers/create"] = reply(map[string]string{"Id": "init"})
-		routes["POST /containers/init/start"] = replyStatus(http.StatusNoContent)
-		routes["POST /containers/init/wait"] = reply(map[string]int{"StatusCode": 0})
-		api := newDockerAPI(t, p, routes)
-		p.rebuildSlot(context.Background(), 0)
-		s := p.slots[0]
-		if s.Status != statusReady || s.dirty || s.Owner != "" || s.TargetID != 0 {
-			t.Fatalf("rebuilt slot: %+v dirty=%v", s.SlotState, s.dirty)
-		}
-		if n := strings.Count(strings.Join(api.called(), ","), "DELETE /volumes/"); n != len(slotVolumes(0)) {
-			t.Fatalf("removed %d volumes, want its %d (RAM disk ones included): %v", n, len(slotVolumes(0)), api.called())
-		}
-		b, _ := os.ReadFile(p.cfg.StateFile)
-		if !strings.Contains(string(b), `"owner":""`) {
-			t.Fatalf("the emptied slot must be persisted: %s", b)
-		}
-	})
+	t.Run("everything removed then started again empty", testRebuildEmptiesSlot)
 	t.Run("a volume that cannot be removed keeps the previous owner", func(t *testing.T) {
 		p, _ := slotPool(1, SlotState{Index: 0, Status: statusStarting, Owner: "acme", TargetID: 4})
 		p.externals[0] = "sha"
