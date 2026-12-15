@@ -262,12 +262,12 @@ func TestApplyRAMDisk(t *testing.T) {
 		t.Fatalf("wiped %v: only the idle slot is wiped now", wiped)
 	}
 	mu.Unlock()
-	if !p.slots[1].rewipe || p.slots[2].rewipe || p.slots[3].rewipe {
-		t.Fatalf("rewipe: busy %v starting %v error %v", p.slots[1].rewipe, p.slots[2].rewipe, p.slots[3].rewipe)
+	if ops.wipes != 1 {
+		t.Fatalf("wipes %d: busy, starting and error slots are not wiped now", ops.wipes)
 	}
 	// The busy slot's job ends: it is wiped before its next job.
 	p.settle(context.Background(), 1, nil)
-	if p.slotRAMGB(1) != 2 || p.slots[1].Status != statusReady || p.slots[1].rewipe {
+	if p.slotRAMGB(1) != 2 || p.slots[1].Status != statusReady || ops.wipes != 2 {
 		t.Fatalf("slot 1 after its job: ram %d %+v", p.slotRAMGB(1), p.slots[1].SlotState)
 	}
 
@@ -277,8 +277,8 @@ func TestApplyRAMDisk(t *testing.T) {
 	q.applyRAMDisk(context.Background())
 	q.cfg.RAMDiskGB = 0
 	q.settle(context.Background(), 0, nil)
-	if qops.wipes != 0 || q.slots[0].rewipe || q.slots[0].Status != statusReady {
-		t.Fatalf("wipes %d rewipe %v status %s", qops.wipes, q.slots[0].rewipe, q.slots[0].Status)
+	if qops.wipes != 0 || q.slots[0].Status != statusReady {
+		t.Fatalf("wipes %d status %s", qops.wipes, q.slots[0].Status)
 	}
 }
 
@@ -347,8 +347,8 @@ func TestEnsureSlotStorageChange(t *testing.T) {
 		if err := p.ensureSlot(context.Background(), 0); err != nil {
 			t.Fatal(err)
 		}
-		if !p.slots[0].rewipe || p.slots[0].upgrade || p.slotRAMGB(0) != 0 || slices.Contains(api.called(), "DELETE /containers/pitlane-slot-0") {
-			t.Fatalf("rewipe %v ram %d calls %v", p.slots[0].rewipe, p.slotRAMGB(0), api.called())
+		if p.slots[0].upgrade || p.slotRAMGB(0) != 0 || slices.Contains(api.called(), "DELETE /containers/pitlane-slot-0") {
+			t.Fatalf("upgrade %v ram %d calls %v", p.slots[0].upgrade, p.slotRAMGB(0), api.called())
 		}
 	})
 	t.Run("idle: wiped and created with a RAM disk", func(t *testing.T) {
@@ -502,4 +502,21 @@ func slotStatus(p *Pool, i int) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.slots[i].Status
+}
+
+// A slot that was starting when the setting changed, then ran a job on the
+// old storage, is wiped when that job is released.
+func TestSettleWipesSlotOnOldStorage(t *testing.T) {
+	p, ops := slotPool(1, SlotState{Index: 0, Status: statusBusy, Owner: "acme"})
+	overlayOps(ops, "overlay2")
+	ops.onWipe = func(i int) { p.setSlotRAM(i, p.Config().RAMDiskGB) }
+	p.cfg.RAMDiskGB = 2 // ramGB still 0: the slot runs on disk
+	p.settle(context.Background(), 0, nil)
+	if ops.wipes != 1 || p.slotRAMGB(0) != 2 || p.slots[0].Status != statusReady {
+		t.Fatalf("wipes %d ram %d status %s", ops.wipes, p.slotRAMGB(0), p.slots[0].Status)
+	}
+	p.settle(context.Background(), 0, nil)
+	if ops.wipes != 1 {
+		t.Fatal("a slot already on the right storage must not be wiped again")
+	}
 }

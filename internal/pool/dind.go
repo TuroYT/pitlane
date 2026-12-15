@@ -161,10 +161,8 @@ func (p *Pool) upgradeDind(ctx context.Context, i int, labels map[string]string,
 		gb, _ := strconv.Atoi(labels[LabelRAMDisk])
 		p.mu.Lock()
 		if s, ok := p.slots[i]; ok {
-			s.ramGB = gb // the running job's runner must match its daemon
-			if wipe {
-				s.rewipe = true
-			} else {
+			s.ramGB = gb // the running job's runner must match its daemon; settle wipes it
+			if !wipe {
 				s.upgrade = true
 			}
 		}

@@ -196,41 +196,24 @@ func (p *Pool) checkRAMUse(i, ramGB int, out string) {
 }
 
 // applyRAMDisk moves every live slot to the storage the settings ask for:
-// idle slots are wiped now, busy ones once their job is done (Release), and
-// the others (starting, in error) when they next start.
+// idle slots are wiped now; busy ones when their job is released (settle
+// compares their storage with the settings), the others (starting, in error)
+// when they next start (ensureSlot).
 func (p *Pool) applyRAMDisk(ctx context.Context) {
 	gb := p.Config().RAMDiskGB
 	p.mu.Lock()
 	var idle []int
 	for i, s := range p.slots {
-		if s.ramGB == gb {
-			continue
-		}
-		switch s.Status {
-		case statusBusy, statusCleaning:
-			s.rewipe = true
-		case statusReady:
+		if s.ramGB != gb && s.Status == statusReady {
 			idle = append(idle, i)
 		}
 	}
 	p.mu.Unlock()
 	for _, i := range idle {
-		if !p.claimIdle(i) {
-			// Leased meanwhile: its release applies the change.
-			p.markRewipe(i)
-			continue
+		if p.claimIdle(i) { // else leased meanwhile: its release applies it
+			go p.rewipeIdle(ctx, i)
 		}
-		go p.rewipeIdle(ctx, i)
 	}
-}
-
-// markRewipe makes slot i's next release wipe it (storage change).
-func (p *Pool) markRewipe(i int) {
-	p.mu.Lock()
-	if s, ok := p.slots[i]; ok && s.ramGB != p.cfg.RAMDiskGB {
-		s.rewipe = true
-	}
-	p.mu.Unlock()
 }
 
 // rewipeIdle wipes a slot claimed by claimIdle to change its storage, again
@@ -250,11 +233,6 @@ func (p *Pool) rewipeIdle(ctx context.Context, i int) {
 			break
 		}
 	}
-	p.mu.Lock()
-	if s, ok := p.slots[i]; ok {
-		s.rewipe = false // done here: no release follows a claim
-	}
-	p.mu.Unlock()
 	p.unclaim(ctx, i)
 }
 

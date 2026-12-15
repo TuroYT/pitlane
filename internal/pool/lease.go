@@ -310,10 +310,10 @@ func (p *Pool) settle(ctx context.Context, i int, execErr error) {
 	s, ok := p.slots[i]
 	retire := ok && s.retire
 	upgrade := ok && s.upgrade
-	// A storage change toggled back meanwhile needs no wipe.
-	rewipe := ok && s.rewipe && s.ramGB != p.cfg.RAMDiskGB
+	// Its storage no longer matches the settings (changed during the job).
+	rewipe := ok && s.ramGB != p.cfg.RAMDiskGB
 	if ok {
-		s.upgrade, s.rewipe = false, false
+		s.upgrade = false
 	}
 	dirty := ok && s.dirty
 	p.mu.Unlock()

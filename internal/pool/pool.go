@@ -84,9 +84,6 @@ type slot struct {
 	SlotState
 	retire  bool
 	upgrade bool // recreate the slot container once its current job is done
-	// rewipe wipes the slot once its current job is done: its storage (disk
-	// or RAM disk) no longer matches the settings.
-	rewipe bool
 	// ramGB is the RAM disk size of the slot's current container (0: on
 	// disk). Its runners mount the same storage.
 	ramGB int
