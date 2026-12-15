@@ -26,43 +26,68 @@ const (
 
 // ensureSlot makes slot i's daemon run with the current definition: its
 // network and volumes exist, its container is created (or recreated when
-// outdated), started and answering.
+// outdated), started and answering. A slot whose storage (disk or RAM disk,
+// and its size) no longer matches the settings is wiped and recreated.
 func (p *Pool) ensureSlot(ctx context.Context, i int) error {
 	cfg := p.Config()
-	if err := p.ensureSlotResources(ctx, i); err != nil {
+	if err := p.ensureSlotResources(ctx, cfg, i); err != nil {
 		return err
 	}
 	name := slotName(i)
 	info, err := p.cli.ContainerInspect(ctx, name)
 	switch {
 	case cerrdefs.IsNotFound(err):
+		if err := p.ensureRAMDisk(ctx, cfg, i); err != nil {
+			return err
+		}
 		if err := p.createDind(ctx, cfg, i); err != nil {
 			return err
 		}
 	case err != nil:
 		return fmt.Errorf("inspect dind: %w", err)
+	case info.Config.Labels[LabelRAMDisk] != ramLabel(cfg.RAMDiskGB):
+		return p.upgradeDind(ctx, i, info.Config.Labels, true)
 	case info.Config.Labels[LabelSpec] != slotSpecVersion:
-		return p.upgradeDind(ctx, i)
+		return p.upgradeDind(ctx, i, info.Config.Labels, false)
 	case info.State != nil && info.State.Running:
+		p.setSlotRAM(i, cfg.RAMDiskGB)
 		if cfg.Mirror {
 			p.connectMirror(ctx, i)
 		}
 		return p.waitDind(ctx, name)
+	default:
+		if err := p.ensureRAMDisk(ctx, cfg, i); err != nil {
+			return err
+		}
 	}
+	p.setSlotRAM(i, cfg.RAMDiskGB)
 	return p.startDind(ctx, cfg, i)
 }
 
-// ensureSlotResources creates the slot's network and volumes.
-func (p *Pool) ensureSlotResources(ctx context.Context, i int) error {
+// ensureSlotResources creates the slot's network and the disk volumes its
+// storage uses.
+func (p *Pool) ensureSlotResources(ctx context.Context, cfg Config, i int) error {
 	if err := p.ensureNetwork(ctx, slotNetwork(i), false); err != nil {
 		return err
 	}
-	for _, v := range slotVolumes(i) {
+	for _, v := range slotDiskVolumes(i, cfg.RAMDiskGB > 0) {
 		if err := p.ensureVolume(ctx, v); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// ensureRAMDisk creates the RAM disk volume of a slot container about to
+// be created or started, when the settings ask for one.
+func (p *Pool) ensureRAMDisk(ctx context.Context, cfg Config, i int) error {
+	if cfg.RAMDiskGB <= 0 {
+		return nil
+	}
+	if err := p.checkRAMDisk(ctx); err != nil {
+		return err
+	}
+	return p.ensureRAMVolume(ctx, i, cfg.RAMDiskGB)
 }
 
 // createDind creates the slot container (not started).
@@ -75,7 +100,9 @@ func (p *Pool) createDind(ctx context.Context, cfg Config, i int) error {
 }
 
 // dindSpec is the definition of slot i's container. Changing it requires
-// bumping slotSpecVersion, so that existing slots are recreated.
+// bumping slotSpecVersion, so that existing slots are recreated. The RAM
+// disk has its own label (LabelRAMDisk): turning it on or off, or resizing
+// it, wipes the slot instead (see upgradeDind).
 func dindSpec(cfg Config, i int) (*container.Config, *container.HostConfig, *network.NetworkingConfig) {
 	name := slotName(i)
 	cmd := []string{"--host=" + dindAddr, "--host=unix:///var/run/docker.sock", "--tls=false",
@@ -83,6 +110,7 @@ func dindSpec(cfg Config, i int) (*container.Config, *container.HostConfig, *net
 	if cfg.Mirror {
 		cmd = append(cmd, "--registry-mirror="+mirrorURL)
 	}
+	labels := map[string]string{LabelManaged: "true", LabelRole: "dind", LabelSlot: strconv.Itoa(i), LabelSpec: slotSpecVersion}
 	cc := &container.Config{
 		Image: cfg.DindImage,
 		// Skip dockerd-entrypoint.sh: it would add its own TCP listener on
@@ -90,7 +118,7 @@ func dindSpec(cfg Config, i int) (*container.Config, *container.HostConfig, *net
 		Entrypoint: []string{"dind", "dockerd"},
 		Cmd:        cmd,
 		Env:        []string{"DOCKER_TLS_CERTDIR="},
-		Labels:     map[string]string{LabelManaged: "true", LabelRole: "dind", LabelSlot: strconv.Itoa(i), LabelSpec: slotSpecVersion},
+		Labels:     labels,
 		Hostname:   name,
 	}
 	hc := &container.HostConfig{
@@ -108,23 +136,47 @@ func dindSpec(cfg Config, i int) (*container.Config, *container.HostConfig, *net
 			{Type: mount.TypeVolume, Source: slotExternals(i), Target: externalsDir, ReadOnly: true},
 		},
 	}
-	hc.Memory = cfg.memoryBytes()
+	if cfg.RAMDiskGB > 0 {
+		labels[LabelRAMDisk] = ramLabel(cfg.RAMDiskGB)
+		cc.Entrypoint = []string{"sh", "-c", ramDindScript, "sh", "dockerd", "--data-root=" + ramDir + "/docker"}
+		hc.Mounts = []mount.Mount{
+			{Type: mount.TypeVolume, Source: slotRAM(i), Target: ramDir},
+			{Type: mount.TypeVolume, Source: slotExternals(i), Target: externalsDir, ReadOnly: true},
+		}
+	}
+	hc.Memory = cfg.slotMemoryBytes(cfg.RAMDiskGB)
 	nc := &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{slotNetwork(i): {Aliases: []string{name}}}}
 	return cc, hc, nc
 }
 
-// upgradeDind replaces a slot container created by an older Pitlane. While a
-// job runs in it, the slot is only marked: Release recreates it once the job
-// is done. Otherwise it is recreated now; its volumes (and cache) are kept.
-func (p *Pool) upgradeDind(ctx context.Context, i int) error {
+// upgradeDind replaces a slot container created by an older Pitlane, or
+// with another storage (wipe). While a job runs in it, the slot is only
+// marked: Release replaces it once the job is done. Otherwise it is replaced
+// now. A plain upgrade keeps its volumes (and cache); a storage change wipes
+// the slot, so that no data of a previous owner survives in the volumes of
+// the storage left behind. labels are the current container's.
+func (p *Pool) upgradeDind(ctx context.Context, i int, labels map[string]string, wipe bool) error {
 	name := slotName(i)
 	if p.slotHasRunner(ctx, i) {
+		gb, _ := strconv.Atoi(labels[LabelRAMDisk])
 		p.mu.Lock()
 		if s, ok := p.slots[i]; ok {
-			s.upgrade = true
+			s.ramGB = gb // the running job's runner must match its daemon
+			if wipe {
+				s.rewipe = true
+			} else {
+				s.upgrade = true
+			}
 		}
 		p.mu.Unlock()
 		return p.waitDind(ctx, name)
+	}
+	if wipe {
+		p.log.Info("wiping slot to change its storage", "slot", i, "ram_disk_gb", p.Config().RAMDiskGB)
+		if err := p.resetSlot(ctx, i); err != nil {
+			return err
+		}
+		return p.ensureSlot(ctx, i)
 	}
 	p.log.Info("recreating slot with the current definition", "slot", i)
 	if err := p.cli.ContainerRemove(ctx, name, container.RemoveOptions{Force: true}); err != nil {

@@ -205,8 +205,8 @@ func (p *Pool) resizeLocked(n int) (toStart, toRemove []int) {
 }
 
 // applyChanges applies the settings that changed from old to cfg outside
-// the slot table: cache limits, runner image (pulled in the background) and
-// registry mirror.
+// the slot table: cache limits, runner image (pulled in the background),
+// registry mirror and RAM disk (slots wiped as they become idle).
 func (p *Pool) applyChanges(ctx context.Context, old, cfg Config) {
 	if old.ActionsCacheGB != cfg.ActionsCacheGB || old.ActionsCacheOwnerPct != cfg.ActionsCacheOwnerPct {
 		p.applyCacheLimits()
@@ -223,6 +223,9 @@ func (p *Pool) applyChanges(ctx context.Context, old, cfg Config) {
 		if err := p.ensureMirror(ctx, cfg); err != nil {
 			p.log.Warn("registry mirror", "error", err)
 		}
+	}
+	if old.RAMDiskGB != cfg.RAMDiskGB {
+		p.applyRAMDisk(context.WithoutCancel(ctx))
 	}
 }
 
@@ -244,9 +247,12 @@ func slotNetwork(i int) string { return fmt.Sprintf("pitlane-slot-%d", i) }
 func slotDocker(i int) string  { return fmt.Sprintf("pitlane-slot-%d-docker", i) }
 func slotWork(i int) string    { return fmt.Sprintf("pitlane-slot-%d-work", i) }
 
-// slotVolumes lists the volumes of slot i: its daemon's data, its work
-// directory and its runner externals.
-func slotVolumes(i int) []string { return []string{slotDocker(i), slotWork(i), slotExternals(i)} }
+// slotVolumes lists every volume slot i may have: its daemon's data, its
+// work directory and its runner externals, and with a RAM disk the RAM disk
+// itself and the slot's pnpm store (see ramdisk.go).
+func slotVolumes(i int) []string {
+	return []string{slotDocker(i), slotWork(i), slotExternals(i), slotRAM(i), slotPnpm(i)}
+}
 
 // slotExternals holds a copy of the runner's /home/runner/externals (the Node
 // runtimes used by JavaScript actions). Job containers (`container:`) get it
@@ -273,7 +279,9 @@ func (p *Pool) startSlot(ctx context.Context, i int) {
 		p.setStatus(i, statusError, err.Error())
 		return
 	}
-	p.recordStorageDriver(ctx, i)
+	if !p.slotStarted(ctx, i) {
+		return
+	}
 	p.mu.Lock()
 	s := p.slots[i]
 	busy := s != nil && s.Status == statusBusy

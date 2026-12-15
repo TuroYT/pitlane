@@ -61,7 +61,7 @@ type MemoryState struct {
 	Enabled   bool  `json:"enabled"`
 	Total     int64 `json:"total"`     // host (or LXC container) memory, 0 when unknown
 	Reserve   int64 `json:"reserve"`   // kept for the host
-	Budget    int64 `json:"budget"`    // Total - Reserve (0 when unknown)
+	Budget    int64 `json:"budget"`    // Total - Reserve - every slot's RAM disk (0 when unknown)
 	Predicted int64 `json:"predicted"` // reserved for the leased slots
 	Actual    int64 `json:"actual"`    // measured use of the running jobs
 	Committed int64 `json:"committed"` // what admission counts: per slot the larger of both
@@ -165,14 +165,15 @@ func (p *Pool) committedLocked() (committed int64, leased int) {
 	return committed, leased
 }
 
-// budgetLocked is the memory jobs may use: the host's minus the reserve (0
-// when the host's is unknown). Callers hold p.mu.
+// budgetLocked is the memory jobs may use: the host's minus the reserve and
+// every slot's RAM disk, whose pages cannot be reclaimed (0 when the host's
+// is unknown, at least 1 byte otherwise). Callers hold p.mu.
 func (p *Pool) budgetLocked() int64 {
 	total := p.hostTotal()
 	if total <= 0 {
 		return 0
 	}
-	return total - p.reserveBytes(total)
+	return max(1, total-p.reserveBytes(total)-p.cfg.RAMDiskBytes())
 }
 
 // reserveBytes is the configured reserve, at most half the host's memory.
@@ -203,7 +204,7 @@ func (p *Pool) Memory() MemoryState {
 	m := MemoryState{Enabled: p.cfg.MemoryAdmission, Total: total}
 	if total > 0 {
 		m.Reserve = p.reserveBytes(total)
-		m.Budget = total - m.Reserve
+		m.Budget = p.budgetLocked()
 	}
 	for i, res := range p.reserved {
 		m.Predicted += res

@@ -147,8 +147,8 @@ func TestRebuildSlot(t *testing.T) {
 		if s.Status != statusReady || s.dirty || s.Owner != "" || s.TargetID != 0 {
 			t.Fatalf("rebuilt slot: %+v dirty=%v", s.SlotState, s.dirty)
 		}
-		if n := strings.Count(strings.Join(api.called(), ","), "DELETE /volumes/"); n != 3 {
-			t.Fatalf("removed %d volumes, want its 3: %v", n, api.called())
+		if n := strings.Count(strings.Join(api.called(), ","), "DELETE /volumes/"); n != len(slotVolumes(0)) {
+			t.Fatalf("removed %d volumes, want its %d (RAM disk ones included): %v", n, len(slotVolumes(0)), api.called())
 		}
 		b, _ := os.ReadFile(p.cfg.StateFile)
 		if !strings.Contains(string(b), `"owner":""`) {
@@ -222,7 +222,7 @@ func TestDropSlotCache(t *testing.T) {
 		routes["DELETE /volumes/"+v] = replyStatus(http.StatusNotFound) // already gone
 	}
 	api := newDockerAPI(t, p, routes)
-	if err := p.DropSlotCache(context.Background(), 1); err != nil || len(api.called()) != 6 { // per volume: its users, then the volume
+	if err := p.DropSlotCache(context.Background(), 1); err != nil || len(api.called()) != 2*len(slotVolumes(1)) { // per volume: its users, then the volume
 		t.Fatalf("missing volumes are not an error: %v %v", err, api.called())
 	}
 	routes["DELETE /volumes/pitlane-slot-1-docker"] = replyStatus(http.StatusInternalServerError)

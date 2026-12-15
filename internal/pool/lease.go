@@ -271,7 +271,15 @@ func (p *Pool) Abandon(ctx context.Context, l Lease) {
 // dirty (its previous owner is kept); the returned exec error, nil when the
 // script itself failed, only explains the failure.
 func (p *Pool) cleanSlot(ctx context.Context, i int) (execErr error) {
-	_, code, err := p.ops().exec(ctx, slotName(i), releaseScript(p.Config().KeepBuildGB))
+	ramGB := p.slotRAMGB(i)
+	script := releaseScript(ramKeepBuildGB(p.Config().KeepBuildGB, ramGB))
+	if ramGB > 0 {
+		script = releaseRAMScript(script)
+	}
+	out, code, err := p.ops().exec(ctx, slotName(i), script)
+	if ramGB > 0 && err == nil {
+		p.checkRAMUse(i, ramGB, out)
+	}
 	if err == nil && code == 0 {
 		return nil
 	}
@@ -294,15 +302,18 @@ func (p *Pool) cleanFor(i int, owner string) bool {
 
 // settle hands a cleaned slot out again, or applies what is pending on it:
 // removal when it was retired meanwhile, a rebuild by the retry loop when it
-// is dirty (which also covers a pending upgrade), else the upgrade itself.
+// is dirty (which also covers a pending upgrade), a wipe when its storage
+// changed (it covers an upgrade too), else the upgrade itself.
 // execErr explains a failed cleanup in the slot's status.
 func (p *Pool) settle(ctx context.Context, i int, execErr error) {
 	p.mu.Lock()
 	s, ok := p.slots[i]
 	retire := ok && s.retire
 	upgrade := ok && s.upgrade
-	if upgrade {
-		s.upgrade = false
+	// A storage change toggled back meanwhile needs no wipe.
+	rewipe := ok && s.rewipe && s.ramGB != p.cfg.RAMDiskGB
+	if ok {
+		s.upgrade, s.rewipe = false, false
 	}
 	dirty := ok && s.dirty
 	p.mu.Unlock()
@@ -317,6 +328,16 @@ func (p *Pool) settle(ctx context.Context, i int, execErr error) {
 		}
 		p.setStatus(i, statusError, msg)
 		return
+	case rewipe:
+		p.log.Info("wiping slot after its job to change its storage", "slot", i, "ram_disk_gb", p.Config().RAMDiskGB)
+		if err := p.ops().wipe(ctx, i); err != nil {
+			p.log.Error("storage change failed, the slot will be rebuilt", "slot", i, "error", err)
+			p.wipeFailed(i, err)
+			return
+		}
+		if !p.slotStarted(ctx, i) {
+			return
+		}
 	case upgrade:
 		p.log.Info("upgrading slot after its job", "slot", i)
 		if err := p.ops().recreate(ctx, i); err != nil {
