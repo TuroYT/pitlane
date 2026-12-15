@@ -173,7 +173,7 @@ func TestRunnerContainerSpec(t *testing.T) {
 	if strings.Join(env, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("env:\n%s", strings.Join(env, "\n"))
 	}
-	cc, hc := runnerContainer(cfg, spec, env, cacheVol, toolVol)
+	cc, hc := runnerContainer(cfg, spec, env, cacheVol, toolVol, 0)
 	if cc.Labels[LabelSlot] != "2" || cc.Labels[LabelStrict] != "false" || cc.Labels[LabelRepo] != "acme/app" || cc.Labels[LabelOwner] != "Acme" {
 		t.Fatalf("labels: %v", cc.Labels)
 	}

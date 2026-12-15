@@ -11,6 +11,7 @@ const meta = {
   succeeded: ['check', 'ok', 'Success'],
   failed: ['x', 'error', 'Failure'],
   canceled: ['stop', 'muted', 'Canceled'],
+  lost: ['queued', 'muted', 'Lost (end never reported)'],
   done: ['check', 'muted', 'Done'],
 } as const
 const m = computed(() => meta[jobState(props.job)])

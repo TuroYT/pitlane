@@ -13,7 +13,7 @@ import (
 // first k migrations applied, with rows in every table that existed then.
 func legacyDB(t *testing.T, dir string, k int) {
 	t.Helper()
-	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "pitlane.db"))
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "pitlane.db")+"?"+noSync)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestMigrateFromEveryEarlierSchema(t *testing.T) {
 func TestOpenNewerSchema(t *testing.T) {
 	dir := t.TempDir()
 	legacyDB(t, dir, len(migrations))
-	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "pitlane.db"))
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "pitlane.db")+"?"+noSync)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestMigrateWithAnyIndexMissing(t *testing.T) {
 	for k := 0; k < len(migrations); k++ {
 		probe := t.TempDir()
 		legacyDB(t, probe, k)
-		pdb, err := sql.Open("sqlite", "file:"+filepath.Join(probe, "pitlane.db"))
+		pdb, err := sql.Open("sqlite", "file:"+filepath.Join(probe, "pitlane.db")+"?"+noSync)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -202,7 +202,7 @@ func TestMigrateWithAnyIndexMissing(t *testing.T) {
 		for _, idx := range indexes {
 			dir := t.TempDir()
 			legacyDB(t, dir, k)
-			db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "pitlane.db"))
+			db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "pitlane.db")+"?"+noSync)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -240,7 +240,7 @@ func TestMigrateFromV140AddsStrictOverride(t *testing.T) {
 	v140 = v140[:41]
 
 	dir := t.TempDir()
-	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "pitlane.db"))
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "pitlane.db")+"?"+noSync)
 	if err != nil {
 		t.Fatal(err)
 	}

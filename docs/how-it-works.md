@@ -121,9 +121,15 @@ the budget.
 
 Waiting jobs show their reason on the dashboard and the Jobs page (`waiting for
 memory`, `waiting for a slot`, `waiting for a strict slot`) and in
-`pitlane_jobs_waiting{reason}`. The dashboard's **memory budget** meter shows
-what is committed, predicted and used against the budget, and each busy slot
-shows its job's current use against its prediction.
+`pitlane_jobs_waiting{reason}`. Each busy slot on the dashboard shows its
+job's current use against its prediction; `pitlane_memory_budget_bytes` and
+the other memory metrics give the totals.
+
+To free memory at once, an operator can stop a running job from its slot on
+the dashboard (**Stop**), or every running job (**Stop all jobs**). The runner
+is stopped as for the job limit: SIGTERM, so the job is reported as failed on
+GitHub at once, then SIGKILL after 30 s. Its slot is then cleaned, which
+removes the job's containers. Each stop is written to the audit log.
 
 ### Slots reserved for strict jobs
 

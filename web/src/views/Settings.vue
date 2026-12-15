@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { api, cacheSummary, post, type Settings } from '../api'
+import { gb, ramDiskCost } from '../ramdisk'
 import Updates from '../components/Updates.vue'
 import { can } from '../session'
 
@@ -19,6 +20,13 @@ const strictAuto = computed({
   set: (auto: boolean) => {
     if (s.value) s.value.strictSlots = auto ? -1 : Math.max(0, s.value.strictSlotsActive)
   },
+})
+
+// Memory the slots' RAM disks may hold, as the server checks it.
+const ramCost = computed(() => {
+  const v = s.value
+  if (!v) return null
+  return ramDiskCost(v.slots, v.ramDiskGb ?? 0, v.memTotal ?? 0, v.memoryReserveMb)
 })
 
 const loadError = ref('')
@@ -161,6 +169,24 @@ async function save(clearMetricsToken = false) {
       <label>
         Docker build cache kept per slot (GB)
         <input v-model.number="s.keepBuildGb" type="number" min="1" />
+        <small v-if="(s.ramDiskGb ?? 0) > 0">With a RAM disk, at most a quarter of it.</small>
+      </label>
+      <label v-if="s.ramDiskGb !== undefined">
+        RAM disk per slot (GB)
+        <input v-model.number="s.ramDiskGb" type="number" min="0" />
+        <small>
+          0 means off (the default). Each slot keeps its Docker data (images, build cache) and its workspace in memory
+          instead of on disk: much faster when jobs write many small files on a slow disk. Everything in it is lost when the
+          slot restarts, and that memory is taken from the jobs. The pnpm store stays on disk. Changing it wipes each slot
+          once it is idle.
+        </small>
+        <small v-if="ramCost && ramCost.need > 0">
+          <output :class="{ 'warn-text': ramCost.over }">
+            Memory taken: {{ s.slots }} slots × {{ s.ramDiskGb }} GB = {{ gb(ramCost.need) }}
+            <template v-if="s.memTotal">of the host's {{ gb(s.memTotal) }}, at most {{ gb(ramCost.limit) }} allowed.</template>
+            <template v-if="ramCost.over"> Too much: lower the size or the number of slots.</template>
+          </output>
+        </small>
       </label>
       <label>
         Minimum free disk space (GB)

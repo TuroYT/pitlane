@@ -39,7 +39,7 @@ func (m *Manager) enforceTimeouts() {
 		for _, r := range overdue {
 			t.log.Warn("job exceeded the time limit, stopping its runner", "runner", r.name, "job", r.jobName, "limit", limit)
 			// In the background: a graceful stop blocks up to its grace period.
-			go t.stopOverdue(r)
+			go t.stopClaimed(r)
 		}
 	}
 }
@@ -61,9 +61,9 @@ func (t *target) claimOverdue(now time.Time) (time.Duration, []*runner) {
 	return limit, overdue
 }
 
-// stopOverdue stops a runner claimed by claimOverdue. On failure the claim
-// is dropped, so the next check retries.
-func (t *target) stopOverdue(r *runner) {
+// stopClaimed stops a runner claimed by claimOverdue or claimStop. On
+// failure the claim is dropped, so the next check (or request) retries.
+func (t *target) stopClaimed(r *runner) {
 	if err := t.m.stopGracefully(r.containerID); err != nil {
 		t.log.Error("stop runner", "runner", r.name, "error", err)
 		t.mu.Lock()

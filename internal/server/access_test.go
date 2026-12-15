@@ -106,6 +106,8 @@ func TestAuthorizationMatrix(t *testing.T) {
 		{"GET", "/api/releases/1", vw},
 
 		{"PATCH", "/api/targets/1", op}, // operators: enabled only (TestOperatorTargetChanges)
+		{"POST", "/api/runners/pitlane-a/stop", op},
+		{"POST", "/api/runners/stop-busy", op},
 		{"GET", "/api/updates", op},
 		{"POST", "/api/updates/check", op},
 		{"POST", "/api/updates/pull-runner", op},

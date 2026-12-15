@@ -54,6 +54,21 @@ Docker and remove the slots, which kills any job still running.
    for each slot.
 5. Start Pitlane.
 
+**Jobs are slow on a slow disk, even with `overlay2`.**
+Check `/proc/pressure/io` on the host: a high `full` value while CPU pressure
+stays low means jobs wait for the disk. Steps that write thousands of small
+files (`pnpm install`, `pnpm deploy` in a Dockerfile, image builds) suffer most
+on rotational disks. Set **RAM disk per slot** in Settings: each slot then keeps
+its Docker data and workspace in memory. Size it so that one job's images,
+build cache and workspace fit, and lower the number of slots if the host's
+memory is not enough for all of them; Settings shows the total.
+
+A job that fills the RAM disk fails with `no space left on device`, and Pitlane
+logs `the job filled the slot's RAM disk`. After the job, the slot drops its
+images and build cache when the RAM disk stays half full, and is rebuilt empty
+when the cleanup cannot free it. A slot on a RAM disk whose daemon does not use
+`overlay2` goes to `error`: turn the RAM disk off.
+
 **`services:` or `container:` jobs fail.**
 Make sure you did not override `DOCKER_HOST` in the workflow. Service ports are
 reachable on `localhost`.

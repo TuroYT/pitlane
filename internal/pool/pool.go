@@ -84,6 +84,9 @@ type slot struct {
 	SlotState
 	retire  bool
 	upgrade bool // recreate the slot container once its current job is done
+	// ramGB is the RAM disk size of the slot's current container (0: on
+	// disk). Its runners mount the same storage.
+	ramGB int
 	// dirty marks a slot that may still hold another owner's data (a wipe or
 	// rebuild failed). It is never handed out; the retry loop rebuilds it.
 	dirty bool

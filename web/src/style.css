@@ -336,9 +336,7 @@ pre.code { background: var(--bg-inset); padding: 8px 12px; border-radius: var(--
 .slot-tag { height: 16px; line-height: 14px; padding: 0 5px; font-size: 11px; }
 .slot-tag + .slot-state { margin-left: 0; }
 .slot-head .slot-name + .slot-tag { margin-left: auto; }
-.budget { display: grid; gap: 6px; margin-bottom: 12px; }
-.budget p { margin: 0; }
-.budget .meter-head { flex-wrap: wrap; gap: 2px 12px; }
+.slot-stop { margin-top: 4px; font-size: 12px; }
 .counter-value .of + .of::before { content: '· '; }
 .wait-reason { margin-top: 4px; }
 
