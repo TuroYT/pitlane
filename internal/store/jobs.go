@@ -194,3 +194,48 @@ func (s *Store) PruneJobs(olderThan time.Duration) error {
 		AND MAX(queued_at, started_at, finished_at) < ?`, time.Now().Add(-olderThan).Unix())
 	return err
 }
+
+// ResultLost is the result of a job whose end Pitlane never heard of: its
+// JobCompleted message was lost, for example while Pitlane was stopped.
+const ResultLost = "lost"
+
+const (
+	// selfHostedJobLimit is GitHub's own time limit of a job on a
+	// self-hosted runner, used when the target sets none (max_job_minutes 0).
+	selfHostedJobLimit = 5 * 24 * time.Hour
+	// queuedJobLimit is how long GitHub lets a job wait for a runner before
+	// it cancels it.
+	queuedJobLimit = 24 * time.Hour
+	// lostJobGrace is the margin past a limit: stopping the runner and
+	// GitHub's own messages take a while.
+	lostJobGrace = time.Hour
+)
+
+// The time limit of a job, in seconds, plus the grace: the target's own
+// limit, or GitHub's when the target sets none or is gone.
+const jobLimitExpr = `(COALESCE((SELECT NULLIF(t.max_job_minutes, 0) * 60 FROM targets t WHERE t.id = jobs.target_id), ?) + ?)`
+
+// CloseLostJobs ends the jobs that cannot still be running or waiting
+// although no JobCompleted message ever came: a started job past its time
+// limit, a queued one past GitHub's wait limit. Without this they stayed
+// "running" in the history until pruned. Their result is ResultLost and
+// their end the latest time they could have ended. It returns how many
+// jobs it closed.
+func (s *Store) CloseLostJobs(now time.Time) (int64, error) {
+	limit, grace := int64(selfHostedJobLimit.Seconds()), int64(lostJobGrace.Seconds())
+	started, err := s.db.Exec(`UPDATE jobs SET result = ?, finished_at = started_at + `+jobLimitExpr+`
+		WHERE finished_at = 0 AND started_at > 0 AND started_at + `+jobLimitExpr+` < ?`,
+		ResultLost, limit, grace, limit, grace, now.Unix())
+	if err != nil {
+		return 0, err
+	}
+	queued, err := s.db.Exec(`UPDATE jobs SET result = ?, finished_at = queued_at + ?
+		WHERE finished_at = 0 AND started_at = 0 AND queued_at > 0 AND queued_at + ? < ?`,
+		ResultLost, int64((queuedJobLimit + lostJobGrace).Seconds()), int64((queuedJobLimit + lostJobGrace).Seconds()), now.Unix())
+	if err != nil {
+		return 0, err
+	}
+	a, _ := started.RowsAffected()
+	b, _ := queued.RowsAffected()
+	return a + b, nil
+}

@@ -47,6 +47,7 @@ describe('job source', () => {
     expect(jobState(job({ finishedAt: 0 }))).toBe('running')
     expect(jobState(job({ result: 'Failure' }))).toBe('failed')
     expect(jobState(job({ result: 'cancelled' }))).toBe('canceled')
+    expect(jobState(job({ result: 'lost' }))).toBe('lost')
     expect(jobState(job({ result: 'skipped' }))).toBe('done')
   })
 

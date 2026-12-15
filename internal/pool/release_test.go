@@ -35,6 +35,7 @@ type fakeSlotOps struct {
 	storeFull   bool              // the slot already has a pnpm store
 	stores      int               // slotStoreEmpty calls
 	outputs     map[string]string // exec output per script
+	onWipe      func(slot int)    // runs on each wipe (outside mu)
 }
 
 func (f *fakeSlotOps) removeVolume(_ context.Context, name string) error {
@@ -53,11 +54,15 @@ func (f *fakeSlotOps) exec(_ context.Context, _, script string) (string, int, er
 
 func (f *fakeSlotOps) auditBinfmt(context.Context) {}
 
-func (f *fakeSlotOps) wipe(context.Context, int) error {
+func (f *fakeSlotOps) wipe(_ context.Context, slot int) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.wipes++
-	return f.wipeErr
+	err, hook := f.wipeErr, f.onWipe
+	f.mu.Unlock()
+	if hook != nil && err == nil {
+		hook(slot)
+	}
+	return err
 }
 
 func (f *fakeSlotOps) recreate(context.Context, int) error {

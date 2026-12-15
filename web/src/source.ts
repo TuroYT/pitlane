@@ -80,7 +80,7 @@ export function jobSource(j: Job): JobSource {
   }
 }
 
-export type JobState = 'queued' | 'running' | 'succeeded' | 'failed' | 'canceled' | 'done'
+export type JobState = 'queued' | 'running' | 'succeeded' | 'failed' | 'canceled' | 'lost' | 'done'
 
 export function jobState(j: Job): JobState {
   if (!j.finishedAt) return j.startedAt ? 'running' : 'queued'
@@ -88,5 +88,7 @@ export function jobState(j: Job): JobState {
   if (r === 'succeeded' || r === 'success') return 'succeeded'
   if (r === 'failed' || r === 'failure') return 'failed'
   if (r === 'canceled' || r === 'cancelled') return 'canceled'
+  // Closed by Pitlane: GitHub never sent the end of the job (store.ResultLost).
+  if (r === 'lost') return 'lost'
   return 'done'
 }

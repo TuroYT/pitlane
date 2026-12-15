@@ -103,6 +103,7 @@ function go(p: number) {
           <option value="succeeded">Succeeded</option>
           <option value="failed">Failed</option>
           <option value="canceled">Canceled</option>
+          <option value="lost">Lost (end never reported)</option>
         </select>
       </div>
     </div>

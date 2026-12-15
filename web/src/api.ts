@@ -12,7 +12,7 @@ export function hasRole(role: string | undefined, min: Role): boolean {
 
 export const roleHelp: Record<Role, string> = {
   viewer: 'Reads the dashboard, jobs, logs and metrics; changes nothing',
-  operator: 'Viewer, plus pausing or resuming targets, checking for updates and pulling the runner image',
+  operator: 'Viewer, plus pausing or resuming targets, stopping running jobs, checking for updates and pulling the runner image',
   admin: 'Everything: targets, settings, users, updates',
 }
 
@@ -58,6 +58,8 @@ export interface RunnerState {
   startedAt: number
   /** Memory reserved for its job (bytes). */
   predicted: number
+  /** Being stopped (time limit or a stop request). */
+  stopping?: boolean
 }
 
 /** Why a target's jobs wait. */
@@ -204,6 +206,11 @@ export interface Settings {
   strictSlots: number
   // Read-only: slots reserved for strict jobs right now.
   strictSlotsActive: number
+  /** RAM disk per slot in GB (0: off); optional for older servers. */
+  ramDiskGb?: number
+  // Read-only (bytes): the host's memory and the memory reserve.
+  memTotal?: number
+  memReserve?: number
 }
 
 export interface ActionsCacheStats {

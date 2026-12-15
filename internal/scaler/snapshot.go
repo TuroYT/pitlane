@@ -16,6 +16,8 @@ type RunnerState struct {
 	StartedAt int64  `json:"startedAt"`
 	// Predicted is the memory reserved for its job (bytes).
 	Predicted int64 `json:"predicted"`
+	// Stopping is set while the runner is being stopped (time limit or request).
+	Stopping bool `json:"stopping,omitempty"`
 }
 
 // TargetState is shown in the UI.
@@ -47,7 +49,7 @@ func (m *Manager) Snapshot() []TargetState {
 			ts.Status, ts.Error, ts.Desired, ts.Waiting, ts.WaitReason = t.status, t.err, t.desired, t.waiting, t.waitReason
 			ts.ScaleSetID = t.scaleSetID
 			for _, r := range t.runners {
-				ts.Runners = append(ts.Runners, RunnerState{Name: r.name, Slot: r.lease.Slot, Busy: r.busy, JobName: r.jobName, Repo: r.repo, StartedAt: r.startedAt.Unix(), Predicted: r.predicted})
+				ts.Runners = append(ts.Runners, RunnerState{Name: r.name, Slot: r.lease.Slot, Busy: r.busy, JobName: r.jobName, Repo: r.repo, StartedAt: r.startedAt.Unix(), Predicted: r.predicted, Stopping: r.killed && !r.exited})
 			}
 			t.mu.Unlock()
 			sort.Slice(ts.Runners, func(i, j int) bool { return ts.Runners[i].Slot < ts.Runners[j].Slot })

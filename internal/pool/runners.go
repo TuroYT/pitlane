@@ -87,7 +87,7 @@ func (p *Pool) StartRunner(ctx context.Context, spec RunnerSpec) (string, error)
 	if e := p.cacheEnv(ctx, cfg, spec); e != "" {
 		env = append(env, e)
 	}
-	cc, hc := runnerContainer(cfg, spec, env, cacheVol, toolVol)
+	cc, hc := runnerContainer(cfg, spec, env, cacheVol, toolVol, p.slotRAMGB(spec.Lease.Slot))
 	id, err := p.createRunner(ctx, spec.Name, cc, hc)
 	if err != nil {
 		return "", err
@@ -132,8 +132,9 @@ func runnerEnv(cfg Config, spec RunnerSpec) []string {
 	}
 }
 
-// runnerContainer is the definition of a runner container.
-func runnerContainer(cfg Config, spec RunnerSpec, env []string, cacheVol, toolVol string) (*container.Config, *container.HostConfig) {
+// runnerContainer is the definition of a runner container in a slot whose
+// RAM disk is ramGB (0: on disk).
+func runnerContainer(cfg Config, spec RunnerSpec, env []string, cacheVol, toolVol string, ramGB int) (*container.Config, *container.HostConfig) {
 	slotIdx := spec.Lease.Slot
 	cc := &container.Config{
 		Image: cfg.RunnerImage,
@@ -159,8 +160,15 @@ func runnerContainer(cfg Config, spec RunnerSpec, env []string, cacheVol, toolVo
 		},
 		LogConfig: runnerLogConfig(),
 	}
+	if ramGB > 0 {
+		// The workspace on the slot's RAM disk, the pnpm store on disk over
+		// it (see ramdisk.go).
+		hc.Mounts[0] = mount.Mount{Type: mount.TypeVolume, Source: slotRAM(slotIdx), Target: workDir,
+			VolumeOptions: &mount.VolumeOptions{Subpath: "work"}}
+		hc.Mounts = append(hc.Mounts, mount.Mount{Type: mount.TypeVolume, Source: slotPnpm(slotIdx), Target: workDir + "/" + pnpmStoreDir})
+	}
 	hc.CPUShares = cfg.CPUShares
-	hc.Memory = cfg.memoryBytes()
+	hc.Memory = cfg.slotMemoryBytes(ramGB)
 	return cc, hc
 }
 

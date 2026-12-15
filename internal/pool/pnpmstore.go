@@ -121,15 +121,26 @@ func (p *Pool) syncPnpmStore(ctx context.Context, slot int, owner string) {
 		"deduped", st.dedup, "ms", time.Since(start).Milliseconds())
 }
 
+// slotStore returns the volume holding slot's pnpm store and the store's
+// directory in it: the work volume's pnpmStoreDir, or the root of the slot's
+// pnpm volume when the workspace is on a RAM disk (see ramdisk.go).
+func (p *Pool) slotStore(slot int) (vol, dir string) {
+	if p.slotRAMGB(slot) > 0 {
+		return slotPnpm(slot), ""
+	}
+	return slotWork(slot), pnpmStoreDir
+}
+
 func (d dockerSlotOps) slotStoreEmpty(ctx context.Context, slot int) bool {
 	p := d.p
-	work, err := p.cli.VolumeInspect(ctx, slotWork(slot))
+	vol, dir := p.slotStore(slot)
+	v, err := p.cli.VolumeInspect(ctx, vol)
 	if err != nil {
 		return false
 	}
-	list, err := os.ReadDir(filepath.Join(work.Mountpoint, pnpmStoreDir))
+	list, err := os.ReadDir(filepath.Join(v.Mountpoint, dir))
 	if errors.Is(err, os.ErrNotExist) {
-		_, err = os.Stat(work.Mountpoint)
+		_, err = os.Stat(v.Mountpoint)
 		return err == nil
 	}
 	return err == nil && len(list) == 0
@@ -146,19 +157,23 @@ func (d dockerSlotOps) mergeStore(ctx context.Context, slot int, vol string) (me
 	if err != nil {
 		return mergeStats{}, fmt.Errorf("inspect volume %s: %w", vol, err)
 	}
-	work, err := p.cli.VolumeInspect(ctx, slotWork(slot))
+	storeVol, dir := p.slotStore(slot)
+	work, err := p.cli.VolumeInspect(ctx, storeVol)
 	if err != nil {
-		return mergeStats{}, fmt.Errorf("inspect volume %s: %w", slotWork(slot), err)
+		return mergeStats{}, fmt.Errorf("inspect volume %s: %w", storeVol, err)
 	}
 	var a, b syscall.Stat_t
 	if syscall.Stat(canon.Mountpoint, &a) != nil || syscall.Stat(work.Mountpoint, &b) != nil {
 		return mergeStats{}, errNoHostAccess
 	}
 	if a.Dev != b.Dev {
-		return mergeStats{}, fmt.Errorf("%s and %s are on different filesystems", vol, slotWork(slot))
+		return mergeStats{}, fmt.Errorf("%s and %s are on different filesystems", vol, storeVol)
 	}
 	uid, gid := runnerIDs()
-	return mergeStoreDirs(filepath.Join(work.Mountpoint, pnpmStoreDir), canon.Mountpoint, uid, gid)
+	if dir == "" {
+		return mergeStoreDirs(work.Mountpoint, canon.Mountpoint, uid, gid)
+	}
+	return mergeStoreDirs(filepath.Join(work.Mountpoint, dir), canon.Mountpoint, uid, gid)
 }
 
 func runnerIDs() (int, int) {

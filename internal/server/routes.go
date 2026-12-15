@@ -49,9 +49,11 @@ func (s *Server) routes() []route {
 		{"GET /api/compare", viewer, s.handleCompare},
 		{"GET /api/releases/{id}", viewer, s.handleRelease},
 
-		// Operators: pause or resume targets (checked in the handler), updates
-		// status, update check, runner image pull.
+		// Operators: pause or resume targets (checked in the handler), stop
+		// running jobs, updates status, update check, runner image pull.
 		{"PATCH /api/targets/{id}", operator, s.handleUpdateTarget},
+		{"POST /api/runners/{name}/stop", operator, s.handleStopRunner},
+		{"POST /api/runners/stop-busy", operator, s.handleStopBusyRunners},
 		{"GET /api/updates", operator, s.handleUpdates},
 		{"POST /api/updates/check", operator, s.handleUpdates},
 		{"POST /api/updates/pull-runner", operator, s.handleUpdates},
