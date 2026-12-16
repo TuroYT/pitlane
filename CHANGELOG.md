@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.7.0](https://github.com/TuroYT/pitlane/compare/v1.6.0...v1.7.0) (2026-12-16)
+
+
+### Features
+
+* **dashboard:** stop running jobs to free memory ([9cf2a2f](https://github.com/TuroYT/pitlane/commit/9cf2a2f4c674641bfc63120adcea61cbe61b67a4))
+* **dashboard:** stop running jobs to free memory ([4532e56](https://github.com/TuroYT/pitlane/commit/4532e56170a8cfee7e59adde2b07faf154c3410a))
+* **pool:** optional RAM disk for slot Docker data and workspace ([#136](https://github.com/TuroYT/pitlane/issues/136)) ([8d727c0](https://github.com/TuroYT/pitlane/commit/8d727c01478b94c25fda82554d077332ba30424a))
+
+
+### Bug Fixes
+
+* **dashboard:** mark the stop requests as not awaited ([7738d56](https://github.com/TuroYT/pitlane/commit/7738d56fc055a1cb96d4f219f13e4e2e8069e45d))
+* **deps:** update web dependencies (non-major) ([#132](https://github.com/TuroYT/pitlane/issues/132)) ([50dcba8](https://github.com/TuroYT/pitlane/commit/50dcba8f01c52337d631515d96eb910ec12e579a))
+* **scaler:** close jobs whose end was never reported ([#133](https://github.com/TuroYT/pitlane/issues/133)) ([59c0e4b](https://github.com/TuroYT/pitlane/commit/59c0e4beeec6069ff6cf870ff78c1cb1bc330ee1))
+
 ## [1.6.0](https://github.com/TuroYT/pitlane/compare/v1.5.2...v1.6.0) (2026-12-10)
 
 
