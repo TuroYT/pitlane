@@ -11,14 +11,13 @@ forks run on GitHub-hosted runners.
 | Check | Runs when the pull request changes | What it does | Where to look when it fails |
 | --- | --- | --- | --- |
 | `Changes` | always | Lists the changed files and decides which jobs run. | The job summary lists the jobs that run and those skipped. |
-| `Go / lint` | Go code, `go.mod`, `.golangci.yml`, `Makefile`, `web/` | `gofmt`, `go vet`, `go mod tidy -diff`, golangci-lint. | Annotations on the offending lines; the summary lists the golangci-lint issues. |
-| `Go / test (race)` | same as `Go / lint` | `go test -race` with coverage, through gotestsum. | Annotations on the failing assertion; the summary has one row per package with its tests, time and coverage. The log has one group per package. |
-| `Go / build` | same as `Go / lint` | Builds the UI, then the `pitlane` binary with the UI embedded (`make build`). | Compiler errors are annotated. |
-| `Go / vulnerabilities` | same as `Go / lint` | [govulncheck](https://go.dev/doc/security/vuln/) fails when the code calls a function with a known vulnerability, in Pitlane or in a dependency. | The annotation names the advisory (GO-…) and links to it; run `make vuln-go` for the details. |
-| `Web / build, lint, test` | `web/` | `vue-tsc` and `vite build`, ESLint with no warnings allowed, Vitest. | ESLint errors and failing tests are annotated; Vitest writes its own summary. |
-| `Web / audit` | `web/` | `pnpm audit --prod`: fails on a known vulnerability of high severity or above in the UI's runtime dependencies (the build tooling is not part of the binary). | The log lists the advisories and the dependency path. |
+| `Go / lint, vulnerabilities` | Go code, `go.mod`, `.golangci.yml`, `Makefile`, `web/` | `gofmt`, `go vet`, `go mod tidy -diff`, golangci-lint, then [govulncheck](https://go.dev/doc/security/vuln/), which fails when the code calls a function with a known vulnerability, in Pitlane or in a dependency. | Annotations on the offending lines; the summary lists the golangci-lint issues. A govulncheck annotation names the advisory (GO-…) and links to it; run `make vuln-go` for the details. |
+| `Go / test (race)` | same as `Go / lint, vulnerabilities` | `go test -race` with coverage, through gotestsum. | Annotations on the failing assertion; the summary has one row per package with its tests, time and coverage. The log has one group per package. |
+| `Go / build` | same as `Go / lint, vulnerabilities` | Builds the UI, then the `pitlane` binary with the UI embedded (`make build`). | Compiler errors are annotated. |
+| `Web / build, lint, test, audit` | `web/` | `vue-tsc` and `vite build`, ESLint with no warnings allowed, Vitest, then `pnpm audit --prod`: fails on a known vulnerability of high severity or above in the UI's runtime dependencies (the build tooling is not part of the binary). | ESLint errors and failing tests are annotated; Vitest writes its own summary. The audit log lists the advisories and the dependency path. |
 | `Docs / build` | `docs/`, `site/` | Builds the VitePress site, which fails on a dead link. | The log names the page and the link. |
-| `all green` | always | Fails if any job above failed or was cancelled. Skipped jobs count as passed. | The summary lists the result of every job. |
+| `SonarQube` | Go code or `web/` (not from a fork) | Sends the code and the coverage of `Go / test (race)` to SonarQube, then waits for the quality gate. It is not part of `all green`. | The pull request comment of SonarQube links to the issues. |
+| `all green` | always | Fails if any job above but `SonarQube` failed or was cancelled. Skipped jobs count as passed. | The summary lists the result of every job. |
 
 A change to the CI itself (`.github/workflows/ci.yml`, `.github/actions/`,
 `.github/scripts/`) runs every job. Pushes to `main` run every job except the
@@ -47,7 +46,7 @@ make check       # all of the below except the docs build, in order, stopping at
 make lint        # Go / lint
 make test-race   # Go / test (race)
 make web build   # Go / build
-make vuln        # Go / vulnerabilities and Web / audit (vuln-go, vuln-web)
+make vuln        # govulncheck and pnpm audit (vuln-go, vuln-web)
 cd web && pnpm build && pnpm lint && pnpm test   # Web / build, lint, test
 cd site && pnpm install && pnpm build            # Docs / build
 ```
