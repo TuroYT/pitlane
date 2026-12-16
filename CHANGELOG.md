@@ -5,7 +5,6 @@
 
 ### Features
 
-* **dashboard:** stop running jobs to free memory ([9cf2a2f](https://github.com/TuroYT/pitlane/commit/9cf2a2f4c674641bfc63120adcea61cbe61b67a4))
 * **dashboard:** stop running jobs to free memory ([4532e56](https://github.com/TuroYT/pitlane/commit/4532e56170a8cfee7e59adde2b07faf154c3410a))
 * **pool:** optional RAM disk for slot Docker data and workspace ([#136](https://github.com/TuroYT/pitlane/issues/136)) ([8d727c0](https://github.com/TuroYT/pitlane/commit/8d727c01478b94c25fda82554d077332ba30424a))
 
