@@ -196,10 +196,55 @@ func AuthorizeURL(clientID, redirectURI, state string) string {
 // StatusError is a GitHub API answer with an error status.
 type StatusError struct {
 	Code int
-	msg  string
+	// Detail is what GitHub said: the "message" of its answer, and the
+	// permissions the endpoint needs (X-Accepted-GitHub-Permissions) when it
+	// sent them. Empty when GitHub said nothing readable.
+	Detail string
+	msg    string
 }
 
 func (e *StatusError) Error() string { return e.msg }
+
+// ErrorDetail returns what GitHub said in a failed API answer, "" for another
+// error or an unreadable answer.
+func ErrorDetail(err error) string {
+	var se *StatusError
+	if errors.As(err, &se) {
+		return se.Detail
+	}
+	return ""
+}
+
+// errorDetail reads the message and the needed permissions out of an error
+// answer. Only short, printable text is kept: it is shown to users.
+func errorDetail(resp *http.Response, body []byte) string {
+	var parts []string
+	var b struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(body, &b) == nil {
+		if m := cleanDetail(b.Message); m != "" {
+			parts = append(parts, m)
+		}
+	}
+	if p := cleanDetail(resp.Header.Get("X-Accepted-GitHub-Permissions")); p != "" {
+		parts = append(parts, "needs "+p)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func cleanDetail(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r < ' ' || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, strings.TrimSpace(s))
+	if r := []rune(s); len(r) > 200 {
+		s = string(r[:200])
+	}
+	return s
+}
 
 // statusCode returns the HTTP status of a GitHub API error, 0 for another
 // error.
@@ -487,7 +532,7 @@ func do(ctx context.Context, method, u, auth string, body any, out any) error {
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return &StatusError{Code: resp.StatusCode, msg: fmt.Sprintf("github %s %s: %d %s", method, u, resp.StatusCode, strings.TrimSpace(string(msg)))}
+		return &StatusError{Code: resp.StatusCode, Detail: errorDetail(resp, msg), msg: fmt.Sprintf("github %s %s: %d %s", method, u, resp.StatusCode, strings.TrimSpace(string(msg)))}
 	}
 	if out == nil {
 		return nil
