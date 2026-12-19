@@ -277,15 +277,27 @@ func pendingPublish(ctx context.Context, repo releaseRepo, cfg release.Config, c
 
 // releaseFailure answers a failed GitHub call of the Releases tab.
 func (s *Server) releaseFailure(w http.ResponseWriter, r *http.Request, err error) {
+	// What GitHub said ("Resource not accessible by integration", the
+	// permissions the call needs…) tells the cases below apart.
+	said := ""
+	if d := gh.ErrorDetail(err); d != "" {
+		said = ` GitHub said: "` + d + `".`
+	}
 	switch {
-	case gh.IsStatus(err, http.StatusUnauthorized), gh.IsStatus(err, http.StatusForbidden), gh.IsStatus(err, http.StatusNotFound):
+	case gh.IsStatus(err, http.StatusUnauthorized):
 		s.internalErr(w, r, http.StatusBadGateway, "github_releases_access",
-			"GitHub refused the request or could not find what was asked: most often the GitHub App lacks the Contents and Pull requests permissions on this repository, or the installation did not accept them (see docs/releases.md)", err)
+			"GitHub rejected the credentials (401): the GitHub App key or installation token is invalid or expired, check the GitHub App settings of Pitlane."+said, err)
+	case gh.IsStatus(err, http.StatusForbidden):
+		s.internalErr(w, r, http.StatusBadGateway, "github_releases_access",
+			"GitHub refused the request (403): most often the GitHub App lacks the Contents and Pull requests permissions (read & write), or the installation did not accept them yet, or a rate limit applies (see docs/releases.md)."+said, err)
+	case gh.IsStatus(err, http.StatusNotFound):
+		s.internalErr(w, r, http.StatusBadGateway, "github_releases_access",
+			"GitHub could not find what was asked (404): the repository is not in the installation of the GitHub App, or the App lacks the Contents and Pull requests permissions on it (GitHub answers 'not found' for a private repository it cannot access; see docs/releases.md)."+said, err)
 	case gh.IsStatus(err, http.StatusUnprocessableEntity), gh.IsStatus(err, http.StatusConflict):
 		s.internalErr(w, r, http.StatusBadGateway, "github_releases_rejected",
-			"GitHub rejected the change: a ruleset or branch protection may forbid it for the GitHub App, or the tag or release already exists (see docs/releases.md)", err)
+			"GitHub rejected the change: a ruleset or branch protection may forbid it for the GitHub App, or the tag or release already exists (see docs/releases.md)."+said, err)
 	default:
-		s.internalErr(w, r, http.StatusBadGateway, "github_releases", "cannot read or change the releases of this repository on GitHub", err)
+		s.internalErr(w, r, http.StatusBadGateway, "github_releases", "cannot read or change the releases of this repository on GitHub."+said, err)
 	}
 }
 

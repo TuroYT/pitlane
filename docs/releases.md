@@ -135,9 +135,13 @@ the Releases tab does not have them, and GitHub does not add them by itself:
    installation and accept the new permissions (GitHub sends an email and shows
    a banner).
 
-Until then the tab answers that GitHub refused the request or could not find
-what was asked (GitHub answers "not found" for a private repository the token
-cannot access). Without a GitHub App
+Until then the tab answers that GitHub refused the request (403) or could not
+find what was asked (404: GitHub answers "not found" for a private repository
+the token cannot access, so also check that the repository is in the
+installation's *Repository access*). The message quotes what GitHub said, for
+example "Resource not accessible by integration, needs contents=read", which
+names the missing permission; a 401 means the App key or installation token
+itself is rejected. Without a GitHub App
 (a personal access token), the token needs `repo`.
 
 The permissions are the whole price: Pitlane can then write to the repositories

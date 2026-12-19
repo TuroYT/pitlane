@@ -252,3 +252,36 @@ func TestStatusErrorBodyIsCut(t *testing.T) {
 		t.Errorf("error is %d bytes long, the body must be cut at 2 KiB", n)
 	}
 }
+
+// What GitHub said is kept for the user: message and needed permissions, as
+// short printable text; anything unreadable gives no detail.
+func TestStatusErrorDetail(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body, perms, want string
+	}{
+		"message":     {`{"message":"Resource not accessible by integration"}`, "", "Resource not accessible by integration"},
+		"permissions": {`{"message":"Not Found"}`, "contents=read", "Not Found, needs contents=read"},
+		"header only": {`not json`, "pull_requests=write", "needs pull_requests=write"},
+		"not json":    {"<html>", "", ""},
+		"empty":       {"", "", ""},
+		"control":     {`{"message":"a\nb\u0000c"}`, "", "a b c"},
+		"long":        {`{"message":"` + strings.Repeat("é", 500) + `"}`, "", strings.Repeat("é", 200)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			serveAPI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.perms != "" {
+					w.Header().Set("X-Accepted-GitHub-Permissions", tc.perms)
+				}
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			_, err := RepoPrivate(context.Background(), "tok", "acme", "app")
+			if got := ErrorDetail(err); got != tc.want {
+				t.Errorf("ErrorDetail = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	if ErrorDetail(errors.New("boom")) != "" || ErrorDetail(nil) != "" {
+		t.Error("ErrorDetail of a non-API error must be empty")
+	}
+}
