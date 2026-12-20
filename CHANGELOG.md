@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.7.1](https://github.com/TuroYT/pitlane/compare/v1.7.0...v1.7.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **releases:** tell 401, 403 and 404 apart and quote what GitHub said ([#139](https://github.com/TuroYT/pitlane/issues/139)) ([7f94ab6](https://github.com/TuroYT/pitlane/commit/7f94ab63d69bba5648a8ec726de07fe574422bc4))
+
 ## [1.7.0](https://github.com/TuroYT/pitlane/compare/v1.6.0...v1.7.0) (2026-12-16)
 
 
