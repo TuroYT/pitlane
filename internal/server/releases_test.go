@@ -204,6 +204,29 @@ func TestReleaseGitHubErrors(t *testing.T) {
 	}
 }
 
+// GitHub's own words and the status tell the access failures apart.
+func TestReleaseGitHubErrorDetail(t *testing.T) {
+	t.Parallel()
+	repo := newFakeRepo()
+	_, _, h, id := releaseServer(t, repo)
+	for _, tc := range []struct {
+		err  *gh.StatusError
+		want []string
+	}{
+		{&gh.StatusError{Code: 401}, []string{"(401)", "credentials"}},
+		{&gh.StatusError{Code: 403, Detail: "Resource not accessible by integration, needs contents=read"}, []string{"(403)", `GitHub said: \"Resource not accessible by integration, needs contents=read\"`}},
+		{&gh.StatusError{Code: 404, Detail: "Not Found"}, []string{"(404)", "installation", `GitHub said: \"Not Found\"`}},
+	} {
+		repo.err = tc.err
+		w := get(h, "/api/releases/"+itoa(id), "vera")
+		for _, want := range tc.want {
+			if w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), want) {
+				t.Errorf("%d: want %q in %d %s", tc.err.Code, want, w.Code, w.Body)
+			}
+		}
+	}
+}
+
 func TestReleaseConfig(t *testing.T) {
 	t.Parallel()
 	repo := newFakeRepo()
