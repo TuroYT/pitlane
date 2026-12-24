@@ -46,6 +46,16 @@ func (f *fakeDisk) onDisk(string) bool { return !f.otherFS }
 
 func (f *fakeDisk) volumes(context.Context) ([]volInfo, error) { return f.vols, nil }
 
+func (f *fakeDisk) unusedVolumes(context.Context) ([]string, error) {
+	var out []string
+	for _, v := range f.vols {
+		if !v.InUse {
+			out = append(out, v.Name)
+		}
+	}
+	return out, nil
+}
+
 func (f *fakeDisk) removeVolume(_ context.Context, name string) error {
 	f.calls = append(f.calls, "vol:"+name)
 	f.free += f.freed[name]
@@ -143,9 +153,7 @@ func TestReclaimDiskVolumesLargestUnusedFirst(t *testing.T) {
 		{Name: "pitlane-toolcache-mid", Size: 5 * gib},
 		{Name: "pitlane-slot-0-docker", Size: 80 * gib},
 		{Name: "pitlane-slot-0-work", Size: 70 * gib},
-		{Name: "pitlane-strict-x-cache", Size: 60 * gib},
 		{Name: "pitlane-mirror-data", Size: 40 * gib},
-		{Name: "pitlane-cache", Size: 30 * gib}, // shared scope volume: not per-owner
 	}
 	f.freed["pitlane-cache-big"] = 10 * gib
 	f.freed["pitlane-toolcache-mid"] = 5 * gib
@@ -157,6 +165,64 @@ func TestReclaimDiskVolumesLargestUnusedFirst(t *testing.T) {
 	}
 	if p.chowned["pitlane-cache-big"] {
 		t.Fatal("removed volume still marked as prepared: it would be recreated root-owned")
+	}
+}
+
+// Volumes no job can use any more go before anything a job would have to pull
+// or build again, whatever the cache scope.
+func TestReclaimDiskRemovesUnreachableVolumesFirst(t *testing.T) {
+	names := []string{
+		"pitlane-cache", "pitlane-cache.pnpm", "pitlane-toolcache",
+		"pitlane-cache-acme", "pitlane-cache-acme.pnpm", "pitlane-toolcache-acme",
+		"pitlane-strict-gone-cache", "pitlane-strict-gone-tools",
+		"pitlane-mirror-data", "pitlane-slot-0-docker", "pitlane-slot-0-work",
+	}
+	strict := []string{"vol:pitlane-strict-gone-cache", "vol:pitlane-strict-gone-tools"}
+	for scope, want := range map[string][]string{
+		"shared": append([]string{"vol:pitlane-cache-acme", "vol:pitlane-cache-acme.pnpm", "vol:pitlane-toolcache-acme"}, strict...),
+		"owner":  append([]string{"vol:pitlane-cache", "vol:pitlane-cache.pnpm", "vol:pitlane-toolcache"}, strict...),
+	} {
+		t.Run(scope, func(t *testing.T) {
+			p := newTestPool(scope, SlotState{Index: 0, Status: "ready"})
+			f := newFake(p, 10*gib)
+			for _, n := range names {
+				f.vols = append(f.vols, volInfo{Name: n})
+			}
+			f.vols = append(f.vols, volInfo{Name: "pitlane-strict-running-cache", InUse: true})
+			f.freed["pitlane-strict-gone-tools"] = 15 * gib // the last one frees enough
+			p.reclaimDisk(context.Background(), 20*gib, f)
+			if strings.Join(f.calls, ",") != strings.Join(want, ",") {
+				t.Fatalf("calls %v, want %v", f.calls, want)
+			}
+		})
+	}
+}
+
+// Once enough is free the other unreachable volumes stay, and one that Docker
+// refuses to remove does not stop the run.
+func TestReclaimDiskUnreachableStopsOrGoesOn(t *testing.T) {
+	p := newTestPool("shared", SlotState{Index: 0, Status: "ready"})
+	p.chowned["pitlane-cache-b"] = true
+	f := &volFailDisk{fakeDisk: newFake(p, 10*gib), fail: map[string]bool{"pitlane-cache-a": true}}
+	f.vols = []volInfo{{Name: "pitlane-cache-a"}, {Name: "pitlane-cache-b"}, {Name: "pitlane-cache-c"}}
+	f.freed["pitlane-cache-b"] = 10 * gib // exactly the minimum
+	p.reclaimDisk(context.Background(), 20*gib, f)
+	if got := strings.Join(f.calls, ","); got != "vol:pitlane-cache-a,vol:pitlane-cache-b" {
+		t.Fatalf("calls %v", f.calls)
+	}
+	if p.chowned["pitlane-cache-b"] {
+		t.Fatal("removed volume still marked as prepared")
+	}
+}
+
+// The slots are still pruned when the volumes cannot be listed.
+func TestReclaimDiskUnreachableListFails(t *testing.T) {
+	p := newTestPool("shared", SlotState{Index: 0, Status: "ready"})
+	f := &volFailDisk{fakeDisk: newFake(p, 10*gib), listErr: errors.New("daemon down")}
+	f.freed["0/build"] = 15 * gib
+	p.reclaimDisk(context.Background(), 20*gib, f)
+	if got := strings.Join(f.calls, ","); got != "0/buildx,0/build" {
+		t.Fatalf("calls %v", f.calls)
 	}
 }
 
@@ -197,6 +263,36 @@ func TestDockerDiskOpsVolumes(t *testing.T) {
 	want := []volInfo{{"pitlane-cache-a", 10, false}, {"pitlane-cache-b", 20, true}, {"pitlane-cache-c", 30, true}, {"pitlane-cache-d", -1, false}}
 	if fmt.Sprint(vols) != fmt.Sprint(want) {
 		t.Fatalf("volumes: %v", vols)
+	}
+}
+
+func TestDockerDiskOpsUnusedVolumes(t *testing.T) {
+	p := newTestPool("owner")
+	var query string
+	volumes := func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.Query().Get("filters")
+		reply(map[string]any{"Volumes": []map[string]any{{"Name": "pitlane-cache-b"}, {"Name": "pitlane-cache-c"}, {"Name": "pitlane-cache-a"}}})(w, r)
+	}
+	newDockerAPI(t, p, map[string]http.HandlerFunc{
+		"GET /volumes":         volumes,
+		"GET /containers/json": reply([]map[string]any{{"Id": "c1", "Mounts": []map[string]any{{"Name": "pitlane-cache-b"}}}}),
+	})
+	got, err := dockerDiskOps{p}.unusedVolumes(context.Background())
+	if err != nil || strings.Join(got, ",") != "pitlane-cache-a,pitlane-cache-c" {
+		t.Fatalf("unused volumes %v, error %v", got, err)
+	}
+	if !strings.Contains(query, LabelManaged+"=true") {
+		t.Fatalf("filters %q: only Pitlane's own volumes may be listed", query)
+	}
+
+	for name, routes := range map[string]map[string]http.HandlerFunc{
+		"volumes":    {"GET /volumes": replyStatus(http.StatusInternalServerError)},
+		"containers": {"GET /volumes": volumes, "GET /containers/json": replyStatus(http.StatusInternalServerError)},
+	} {
+		newDockerAPI(t, p, routes)
+		if _, err := (dockerDiskOps{p}).unusedVolumes(context.Background()); err == nil {
+			t.Fatalf("a failed list of %s must be reported", name)
+		}
 	}
 }
 
@@ -300,6 +396,13 @@ func (f *volFailDisk) volumes(ctx context.Context) ([]volInfo, error) {
 		return nil, f.listErr
 	}
 	return f.fakeDisk.volumes(ctx)
+}
+
+func (f *volFailDisk) unusedVolumes(ctx context.Context) ([]string, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return f.fakeDisk.unusedVolumes(ctx)
 }
 
 func (f *volFailDisk) removeVolume(ctx context.Context, name string) error {

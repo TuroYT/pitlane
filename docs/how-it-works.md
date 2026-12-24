@@ -174,7 +174,7 @@ Pitlane removes the container but keeps the volume when the builder has a
 fixed `name:`, so the next job on the same slot that creates a builder with
 that name finds its cache. A builder without a name gets a random one
 (`builder-<uuid>`) and its volume is removed after the job. When free disk
-space runs low, these kept volumes are the first thing removed. Strict jobs
+space runs low, these kept volumes are among the first things removed. Strict jobs
 and slot wipes remove them with the rest of the slot.
 
 pnpm only hardlinks packages into `node_modules` from a store on the same

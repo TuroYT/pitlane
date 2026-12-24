@@ -131,9 +131,12 @@ func (p *Pool) prepareStore(ctx context.Context, l Lease) {
 	}
 }
 
+// strictVolumePrefix starts the name of every strict runner's cache volumes.
+const strictVolumePrefix = "pitlane-strict-"
+
 // strictVolumes returns the throwaway cache volumes of a strict runner.
 func strictVolumes(runner string) (cache, tools string) {
-	return "pitlane-strict-" + runner + "-cache", "pitlane-strict-" + runner + "-tools"
+	return strictVolumePrefix + runner + "-cache", strictVolumePrefix + runner + "-tools"
 }
 
 // releaseStrict wipes everything a strict job could have touched: the slot
