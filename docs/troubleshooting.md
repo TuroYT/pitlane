@@ -69,6 +69,15 @@ images and build cache when the RAM disk stays half full, and is rebuilt empty
 when the cleanup cannot free it. A slot on a RAM disk whose daemon does not use
 `overlay2` goes to `error`: turn the RAM disk off.
 
+**`tar: … Cannot open: File exists`, then `Failed to restore`, in a Go job.**
+`actions/setup-go` (or `actions/cache` on the Go module cache) extracts its
+archive over the modules that earlier jobs left on the slot, and Go makes those
+files read-only. The job goes on, but the extraction can take several minutes.
+Set `cache: false` on `actions/setup-go`: the modules and the build cache are
+already on local disk. When the workflow also runs on GitHub-hosted runners,
+skip the cache step only if `$(go env GOMODCACHE)/cache/download` exists, as
+[Pitlane's own CI does](https://github.com/TuroYT/pitlane/blob/main/.github/actions/setup/action.yml).
+
 **`services:` or `container:` jobs fail.**
 Make sure you did not override `DOCKER_HOST` in the workflow. Service ports are
 reachable on `localhost`.
