@@ -1,9 +1,9 @@
 name: Set up the toolchains
 description: >-
   Go (from go.mod) and/or Node.js 22 with pnpm and the dependencies of one
-  package, the way every CI job needs them. Go modules, the Go build cache
-  and the pnpm store go through the actions cache: Pitlane runs this public
-  repository's jobs strict, with nothing kept on the slot between jobs.
+  package, the way every CI job needs them. The pnpm store goes through the
+  actions cache, and so do the Go modules and the Go build cache when the
+  runner starts without them (GitHub-hosted, or a strict Pitlane job).
 inputs:
   go:
     description: Set up Go from go.mod.
@@ -31,14 +31,25 @@ runs:
       shell: bash
       run: |
         echo "gocache=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
-        echo "gomodcache=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+        modcache=$(go env GOMODCACHE)
+        echo "gomodcache=$modcache" >> "$GITHUB_OUTPUT"
+        # A Pitlane job that is not strict finds the modules and the build
+        # cache of the previous jobs on disk. Restoring an archive over them
+        # fails after minutes of extraction ("Cannot open: File exists": the
+        # module cache is read-only), so the cache steps below are skipped.
+        if [ -n "$(ls -A "$modcache/cache/download" 2>/dev/null)" ]; then
+          echo "warm=true" >> "$GITHUB_OUTPUT"
+          echo "Go caches already on this runner: nothing to restore."
+        else
+          echo "warm=false" >> "$GITHUB_OUTPUT"
+        fi
 
     # Keyed on go.mod and go.sum: a pull request restores the cache saved on
     # main; after a dependency update the previous one is restored, then
     # saved under the new key. Only main saves: an entry saved on a pull
     # request branch is seen by that branch alone, and saving a 1 GB cache
     # took long enough on the Pitlane runners to push jobs past their timeout.
-    - if: inputs.go == 'true' && github.ref == 'refs/heads/main'
+    - if: inputs.go == 'true' && steps.go-env.outputs.warm != 'true' && github.ref == 'refs/heads/main'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
@@ -48,7 +59,7 @@ runs:
         key: go-${{ runner.os }}-${{ runner.arch }}-${{ inputs.go-cache }}-${{ hashFiles('go.mod', 'go.sum') }}
         restore-keys: go-${{ runner.os }}-${{ runner.arch }}-${{ inputs.go-cache }}-
 
-    - if: inputs.go == 'true' && github.ref != 'refs/heads/main'
+    - if: inputs.go == 'true' && steps.go-env.outputs.warm != 'true' && github.ref != 'refs/heads/main'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |

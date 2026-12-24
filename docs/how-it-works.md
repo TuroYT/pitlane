@@ -215,6 +215,10 @@ are evicted first.
   warm on local disk, which is faster than archiving and extracting them. If you
   keep it (workflows shared with GitHub-hosted runners), it is served from the
   Pitlane host, so it costs seconds instead of the 30–60 s of an upload to GitHub.
+- **Set `cache: false` on `actions/setup-go`.** Its cache is on by default, and
+  the archive cannot be extracted over the Go modules already on the slot: they
+  are read-only. The job loses minutes, then goes on without the restored cache
+  ([Troubleshooting](troubleshooting.md)).
 - Prefer `docker buildx build` without `cache-from: type=gha`: the slot's local
   build cache is faster. It is kept between jobs with the default `docker`
   driver, or with `docker/setup-buildx-action` when you give the builder a
