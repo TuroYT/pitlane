@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.7.2](https://github.com/TuroYT/pitlane/compare/v1.7.1...v1.7.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* **pool:** remove unreachable cache volumes before warm images ([66b83dd](https://github.com/TuroYT/pitlane/commit/66b83dd8dd7bb2f629225872f495cd5fa0fad7c0))
+* **pool:** remove unreachable cache volumes before warm images ([03cd50e](https://github.com/TuroYT/pitlane/commit/03cd50e4ce8666aff351c89d62ed33be3e4072f6))
+
 ## [1.7.1](https://github.com/TuroYT/pitlane/compare/v1.7.0...v1.7.1) (2026-12-20)
 
 
