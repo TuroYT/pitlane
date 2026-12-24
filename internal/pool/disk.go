@@ -13,6 +13,8 @@ import (
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/filters"
+	"github.com/docker/docker/api/types/volume"
 )
 
 // Shared per-owner cache volumes (see cacheVolume). Only these are pruned when
@@ -33,6 +35,9 @@ type diskOps interface {
 	freeBytes() (int64, error)
 	execSlot(ctx context.Context, slot int, script string) error
 	volumes(ctx context.Context) ([]volInfo, error)
+	// unusedVolumes names the managed volumes no container references. Unlike
+	// volumes it does not measure them, which takes minutes on a slow disk.
+	unusedVolumes(ctx context.Context) ([]string, error)
 	removeVolume(ctx context.Context, name string) error
 	// onDisk reports whether dir is on the watched filesystem (evicting
 	// files elsewhere would free nothing there).
@@ -83,7 +88,8 @@ var slotPrunes = []struct{ what, script string }{
 }
 
 // reclaimDisk frees space, cheapest loss first, until minFree bytes are
-// available: the BuildKit state of buildx builders on idle slots, then their
+// available: cache volumes no job can use any more (see unreachableVolume),
+// then the BuildKit state of buildx builders on idle slots, then their
 // build caches, then their images, then actions cache entries, then the
 // largest per-owner cache volumes no container uses.
 // Busy slots are never touched: an idle slot is marked "cleaning" while it is
@@ -95,7 +101,7 @@ func (p *Pool) reclaimDisk(ctx context.Context, minFree int64, ops diskOps) int6
 	}
 	p.log.Warn("low disk space, pruning caches", "freeGB", gb(free), "minGB", gb(minFree))
 	r := &reclaim{p: p, ops: ops, minFree: minFree, start: free, free: free}
-	if r.pruneIdleSlots(ctx) && r.evictActionsCache() {
+	if r.removeUnreachable(ctx) && r.pruneIdleSlots(ctx) && r.evictActionsCache() {
 		r.removeCacheVolumes(ctx)
 	}
 	return r.done()
@@ -129,6 +135,63 @@ func (r *reclaim) done() int64 {
 		r.p.log.Warn("disk space still low after pruning every idle cache", "freeGB", gb(r.free), "minGB", gb(r.minFree))
 	}
 	return r.free - r.start
+}
+
+// removeUnreachable removes the cache volumes no job can use any more. They
+// cost nothing to lose, while the slots' images and build caches are pulled
+// and built again by the next jobs.
+func (r *reclaim) removeUnreachable(ctx context.Context) bool {
+	names, err := r.ops.unusedVolumes(ctx)
+	if err != nil {
+		r.p.log.Error("list volumes", "error", err)
+		return true
+	}
+	for _, name := range names {
+		before := r.free
+		if removed := r.removeIfUnreachable(ctx, name); removed && !r.measure("unreachable cache volume "+name, before) {
+			return false
+		}
+	}
+	return true
+}
+
+// removeIfUnreachable removes volume name if no job can use it with the
+// current settings. The lock is taken for one volume at a time: deleting a
+// large one is slow and no runner starts meanwhile.
+func (r *reclaim) removeIfUnreachable(ctx context.Context, name string) bool {
+	r.p.volMu.Lock()
+	defer r.p.volMu.Unlock()
+	if !unreachableVolume(r.p.Config().CacheScope, name) {
+		return false
+	}
+	return r.removeVolume(ctx, name)
+}
+
+// unreachableVolume reports whether a volume that no container references can
+// never be used again: a cache of the other cache scope, left behind when the
+// setting was changed, or the throwaway cache of a strict runner that is gone.
+func unreachableVolume(scope, name string) bool {
+	if strings.HasPrefix(name, strictVolumePrefix) {
+		return true
+	}
+	if scope == scopeShared {
+		return perOwnerVolume(name)
+	}
+	shared, tools := runnerVolumes(scopeShared, RunnerSpec{})
+	return name == shared || name == tools || name == pnpmStoreVolume(scopeShared, "")
+}
+
+// removeVolume removes a cache volume and reports whether it is gone. Callers
+// hold volMu.
+func (r *reclaim) removeVolume(ctx context.Context, name string) bool {
+	if err := r.ops.removeVolume(ctx, name); err != nil {
+		r.p.log.Warn("remove cache volume", "volume", name, "error", err)
+		return false
+	}
+	r.p.mu.Lock()
+	delete(r.p.chowned, name) // recreated (and chowned) by the next runner
+	r.p.mu.Unlock()
+	return true
 }
 
 // pruneIdleSlots runs every slot prune on every idle slot.
@@ -180,13 +243,9 @@ func (r *reclaim) removeCacheVolumes(ctx context.Context) {
 	}
 	for _, v := range prunableVolumes(vols) {
 		before := r.free
-		if err := r.ops.removeVolume(ctx, v.Name); err != nil {
-			r.p.log.Warn("remove cache volume", "volume", v.Name, "error", err)
+		if !r.removeVolume(ctx, v.Name) {
 			continue
 		}
-		r.p.mu.Lock()
-		delete(r.p.chowned, v.Name) // recreated (and chowned) by the next runner
-		r.p.mu.Unlock()
 		if !r.measure("cache volume "+v.Name, before) {
 			return
 		}
@@ -198,18 +257,22 @@ func (r *reclaim) removeCacheVolumes(ctx context.Context) {
 func prunableVolumes(vols []volInfo) []volInfo {
 	var out []volInfo
 	for _, v := range vols {
-		if v.InUse {
-			continue
-		}
-		for _, pre := range prunableVolumePrefixes {
-			if strings.HasPrefix(v.Name, pre) && len(v.Name) > len(pre) {
-				out = append(out, v)
-				break
-			}
+		if !v.InUse && perOwnerVolume(v.Name) {
+			out = append(out, v)
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Size > out[j].Size })
 	return out
+}
+
+// perOwnerVolume reports whether name is a cache volume of one owner.
+func perOwnerVolume(name string) bool {
+	for _, pre := range prunableVolumePrefixes {
+		if strings.HasPrefix(name, pre) && len(name) > len(pre) {
+			return true
+		}
+	}
+	return false
 }
 
 // idleSlots lists ready slots, lowest index first.
@@ -278,18 +341,9 @@ func (d dockerDiskOps) volumes(ctx context.Context) ([]volInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("volume disk usage: %w", err)
 	}
-	// Any container referencing a volume counts, running or not.
-	list, err := d.p.cli.ContainerList(ctx, container.ListOptions{All: true})
+	used, err := d.mountedVolumes(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list containers: %w", err)
-	}
-	used := map[string]bool{}
-	for _, c := range list {
-		for _, m := range c.Mounts {
-			if m.Name != "" {
-				used[m.Name] = true
-			}
-		}
+		return nil, err
 	}
 	var out []volInfo
 	for _, v := range du.Volumes {
@@ -305,6 +359,45 @@ func (d dockerDiskOps) volumes(ctx context.Context) ([]volInfo, error) {
 		out = append(out, volInfo{Name: v.Name, Size: size, InUse: inUse})
 	}
 	return out, nil
+}
+
+func (d dockerDiskOps) unusedVolumes(ctx context.Context) ([]string, error) {
+	list, err := d.p.cli.VolumeList(ctx, volume.ListOptions{Filters: filters.NewArgs(filters.Arg("label", LabelManaged+"=true"))})
+	if err != nil {
+		return nil, fmt.Errorf("list volumes: %w", err)
+	}
+	// Asked after the volumes: a volume created in between is not listed, and
+	// one mounted in between is seen as used.
+	used, err := d.mountedVolumes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, v := range list.Volumes {
+		if v != nil && !used[v.Name] {
+			out = append(out, v.Name)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// mountedVolumes returns the names of the volumes a container references,
+// running or not.
+func (d dockerDiskOps) mountedVolumes(ctx context.Context) (map[string]bool, error) {
+	list, err := d.p.cli.ContainerList(ctx, container.ListOptions{All: true})
+	if err != nil {
+		return nil, fmt.Errorf("list containers: %w", err)
+	}
+	used := map[string]bool{}
+	for _, c := range list {
+		for _, m := range c.Mounts {
+			if m.Name != "" {
+				used[m.Name] = true
+			}
+		}
+	}
+	return used, nil
 }
 
 func (d dockerDiskOps) onDisk(dir string) bool {
