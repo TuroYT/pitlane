@@ -12,7 +12,7 @@ import (
 const (
 	// GitHub's official runner image, used when Pitlane's own image is
 	// unavailable or chosen in the settings.
-	OfficialRunnerImage = "ghcr.io/actions/actions-runner:2.338.2@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300"
+	OfficialRunnerImage = "ghcr.io/actions/actions-runner:2.339.1@sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a1c84a5a138d206e84f"
 	// Docker-in-Docker daemon of every slot (privileged).
 	DefaultDindImage = "docker:28-dind@sha256:2a232a42256f70d78e3cc5d2b5d6b3276710a0de0596c145f627ecfae90282ac"
 	// Registers the QEMU emulators (privileged, on the host daemon).
