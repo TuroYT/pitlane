@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.7.3](https://github.com/TuroYT/pitlane/compare/v1.7.2...v1.7.3) (2026-12-25)
+
+
+### Bug Fixes
+
+* **pool:** remove the runner images of former releases when the disk is low ([168403d](https://github.com/TuroYT/pitlane/commit/168403dbe33ffcf2956a3cfd0475b3ff376eeb88))
+* **pool:** remove the runner images of former releases when the disk is low ([712066a](https://github.com/TuroYT/pitlane/commit/712066a8ebef99f635109d1f4801cd846c0f4e9f))
+* **runner:** update the GitHub runner to 2.339.1 ([ea60642](https://github.com/TuroYT/pitlane/commit/ea606428896c92f4e3d7ed77f94b8179e7a192be))
+* **runner:** update the GitHub runner to 2.339.1 ([e9a8356](https://github.com/TuroYT/pitlane/commit/e9a83560c0f31b83016451fe4138852671fe9eca))
+
 ## [1.7.2](https://github.com/TuroYT/pitlane/compare/v1.7.1...v1.7.2) (2026-12-24)
 
 
