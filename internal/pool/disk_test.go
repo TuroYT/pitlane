@@ -15,6 +15,7 @@ type fakeDisk struct {
 	free    int64
 	freed   map[string]int64 // "slot/what" or volume name -> bytes freed
 	vols    []volInfo
+	images  []string // old runner images
 	calls   []string
 	freeErr error
 	otherFS bool // actions cache on another filesystem
@@ -59,6 +60,14 @@ func (f *fakeDisk) unusedVolumes(context.Context) ([]string, error) {
 func (f *fakeDisk) removeVolume(_ context.Context, name string) error {
 	f.calls = append(f.calls, "vol:"+name)
 	f.free += f.freed[name]
+	return nil
+}
+
+func (f *fakeDisk) oldRunnerImages(context.Context) ([]string, error) { return f.images, nil }
+
+func (f *fakeDisk) removeImage(_ context.Context, ref string) error {
+	f.calls = append(f.calls, "img:"+ref)
+	f.free += f.freed[ref]
 	return nil
 }
 
