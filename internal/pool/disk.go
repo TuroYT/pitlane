@@ -39,6 +39,10 @@ type diskOps interface {
 	// volumes it does not measure them, which takes minutes on a slow disk.
 	unusedVolumes(ctx context.Context) ([]string, error)
 	removeVolume(ctx context.Context, name string) error
+	// oldRunnerImages names the runner images of former releases that nothing
+	// needs any more, oldest first.
+	oldRunnerImages(ctx context.Context) ([]string, error)
+	removeImage(ctx context.Context, ref string) error
 	// onDisk reports whether dir is on the watched filesystem (evicting
 	// files elsewhere would free nothing there).
 	onDisk(dir string) bool
@@ -88,7 +92,8 @@ var slotPrunes = []struct{ what, script string }{
 }
 
 // reclaimDisk frees space, cheapest loss first, until minFree bytes are
-// available: cache volumes no job can use any more (see unreachableVolume),
+// available: runner images of former releases (see supersededRunnerImages),
+// then cache volumes no job can use any more (see unreachableVolume),
 // then the BuildKit state of buildx builders on idle slots, then their
 // build caches, then their images, then actions cache entries, then the
 // largest per-owner cache volumes no container uses.
@@ -101,7 +106,7 @@ func (p *Pool) reclaimDisk(ctx context.Context, minFree int64, ops diskOps) int6
 	}
 	p.log.Warn("low disk space, pruning caches", "freeGB", gb(free), "minGB", gb(minFree))
 	r := &reclaim{p: p, ops: ops, minFree: minFree, start: free, free: free}
-	if r.removeUnreachable(ctx) && r.pruneIdleSlots(ctx) && r.evictActionsCache() {
+	if r.removeOldRunnerImages(ctx) && r.removeUnreachable(ctx) && r.pruneIdleSlots(ctx) && r.evictActionsCache() {
 		r.removeCacheVolumes(ctx)
 	}
 	return r.done()
