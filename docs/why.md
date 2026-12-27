@@ -90,9 +90,10 @@ the caches.
 ### Hosted runners and RunsOn
 
 [Blacksmith](https://www.blacksmith.sh/), [Depot](https://depot.dev/),
-[Namespace](https://namespace.so/), [Ubicloud](https://www.ubicloud.com/) and
-[WarpBuild](https://www.warpbuild.com/) sell runners billed per minute, advertised
-as cheaper or faster than GitHub-hosted ones, with their own caching (Blacksmith,
+[Namespace](https://namespace.so/), [Ubicloud](https://www.ubicloud.com/),
+[WarpBuild](https://www.warpbuild.com/) and [Zipline](https://zipline.fast/)
+sell runners billed per minute, advertised as cheaper or faster than
+GitHub-hosted ones, with their own caching (Blacksmith,
 for one, keeps Docker layers on persistent disks billed per GB). You change
 `runs-on:` and own no hardware. [RunsOn](https://runs-on.com/) runs in your own
 AWS account, free for non-commercial use and licensed for commercial use.
