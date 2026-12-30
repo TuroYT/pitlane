@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # The web and build stages run on the builder's own architecture and cross-compile:
 # under QEMU, the arm64 Go build alone took almost 9 minutes of each release.
-FROM --platform=$BUILDPLATFORM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS web
+FROM --platform=$BUILDPLATFORM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS web
 WORKDIR /src/web
 # node:25+ no longer ships corepack, so install pnpm directly (pinned).
 RUN npm install -g pnpm@12.16.1
