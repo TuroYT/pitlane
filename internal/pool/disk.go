@@ -236,25 +236,41 @@ func (r *reclaim) evictActionsCache() bool {
 }
 
 // removeCacheVolumes removes the per-owner cache volumes no container uses,
-// largest first. No runner may be created meanwhile (StartRunner holds the
-// read side of volMu), so "unused" stays true.
+// largest first. Measuring them takes minutes, or hours on a slow disk, so it
+// is done without volMu: runners start and jobs end meanwhile.
 func (r *reclaim) removeCacheVolumes(ctx context.Context) {
-	r.p.volMu.Lock()
-	defer r.p.volMu.Unlock()
 	vols, err := r.ops.volumes(ctx)
 	if err != nil {
 		r.p.log.Error("list volumes", "error", err)
 		return
 	}
+	// Jobs that ended while the volumes were measured may have freed enough.
+	free, err := r.ops.freeBytes()
+	if err != nil {
+		r.p.log.Error("disk space unknown, pruning stopped", "error", err)
+		return
+	}
+	if r.free = free; free >= r.minFree {
+		return
+	}
 	for _, v := range prunableVolumes(vols) {
 		before := r.free
-		if !r.removeVolume(ctx, v.Name) {
+		if !r.removeUnused(ctx, v.Name) {
 			continue
 		}
 		if !r.measure("cache volume "+v.Name, before) {
 			return
 		}
 	}
+}
+
+// removeUnused removes volume name unless a container uses it by now: Docker
+// refuses then. The lock is taken for one volume at a time, see
+// removeIfUnreachable.
+func (r *reclaim) removeUnused(ctx context.Context, name string) bool {
+	r.p.volMu.Lock()
+	defer r.p.volMu.Unlock()
+	return r.removeVolume(ctx, name)
 }
 
 // prunableVolumes returns the per-owner cache volumes no container uses,
